@@ -31,12 +31,12 @@ use crate::optimizer::Pose;
 use crate::path_traits_impls::{ArcSegment, ClothoidArc, ClothoidPath, LinearSegment};
 
 /// Re-exported so callers build obstacles with matching crate versions.
+pub use polyzonotope;
+/// Re-exported so callers build obstacles with matching crate versions.
 ///
 /// This is the `nalgebra` that `polyzonotope` re-exports, so it always
 /// matches the version its types are built on.
 pub use polyzonotope::nalgebra;
-/// Re-exported so callers build obstacles with matching crate versions.
-pub use polyzonotope;
 
 /// Things whose swept footprint can be enclosed in zonotopes.
 pub trait SweptVolume {
