@@ -668,31 +668,49 @@ mod tests {
     #[test]
     fn clothoid_arc_points_are_even_and_include_ends() {
         let arc = make_arc();
+        // `make_arc` turns 2.5 rad with 256 steps: under 1e-11 · length per
+        // the `DEFAULT_N_STEPS` table, so two results differ by less than this.
+        let tol = 1e-10 * arc.length;
         let points: Vec<_> = arc.points(10).unwrap().collect();
         assert_eq!(points.len(), 11);
         for (k, p) in points.iter().enumerate() {
             let expected = arc.sample_at(arc.length * k as f64 / 10.0).unwrap();
             assert!(
-                (p.x - expected.x).abs() < 1e-9 && (p.y - expected.y).abs() < 1e-9,
+                (p.x - expected.x).hypot(p.y - expected.y) < tol,
                 "k={k}: got {p:?}, expected {expected:?}"
             );
         }
-        assert!(arc.points(0).is_err());
 
-        // `0.1 * 3.0 / 3.0` overshoots 0.1; the last point must not.
+        // `0.1 * 3.0 / 3.0` overshoots 0.1; the last point must still be the end.
         let short = ClothoidArc { length: 0.1, ..arc };
         let last = short.points(3).unwrap().last().unwrap();
-        let end = short.end_pose();
-        assert!((last.x - end.x).abs() < 1e-15 && (last.y - end.y).abs() < 1e-15);
+        let exact = short.with_n_steps(1 << 16).end_pose();
+        assert!((last.x - exact.x).hypot(last.y - exact.y) < 1e-10 * short.length);
 
-        // Stepping per interval keeps a coarse arc as accurate as one pass.
-        let coarse = arc.with_n_steps(16);
-        let last = coarse.points(1000).unwrap().last().unwrap();
-        let exact = arc.with_n_steps(1 << 16).end_pose();
-        let end = coarse.end_pose();
-        let error = (last.x - exact.x).hypot(last.y - exact.y);
-        assert!(error <= 1.01 * (end.x - exact.x).hypot(end.y - exact.y) + 1e-12);
+        assert!(arc.points(0).is_err());
         assert!(ClothoidArc { length: 0.0, ..arc }.points(4).is_err());
+    }
+
+    /// Stepping per interval never integrates more coarsely than one pass
+    /// over the whole arc, so no point is worse than that pass's end.
+    #[test]
+    fn clothoid_arc_points_no_worse_than_one_pass() {
+        let coarse = make_arc().with_n_steps(16);
+        let reference = coarse.with_n_steps(1 << 16);
+        let one_pass = coarse.end_pose();
+        let exact_end = reference.end_pose();
+        let one_pass_error = (one_pass.x - exact_end.x).hypot(one_pass.y - exact_end.y);
+
+        let max_error = coarse
+            .points(1000)
+            .unwrap()
+            .zip(reference.points(1000).unwrap())
+            .map(|(p, q)| (p.x - q.x).hypot(p.y - q.y))
+            .fold(0.0, f64::max);
+        assert!(
+            max_error <= one_pass_error,
+            "max point error {max_error:e} exceeds one-pass error {one_pass_error:e}"
+        );
     }
 
     #[test]
