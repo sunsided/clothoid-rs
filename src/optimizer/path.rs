@@ -3,7 +3,7 @@
 //! Converts parameter vectors describing straight segments and clothoid arcs
 //! into sampled state sequences, with segmented output for rendering.
 
-use super::integrate::integrate_clothoid;
+use super::integrate::{integrate_clothoid, integrate_clothoid_end};
 use super::state::ClothoidState;
 
 /// The type of a path segment.
@@ -88,6 +88,40 @@ pub fn eval_path(
     }
 
     all
+}
+
+/// Returns the final state of the path described by `params`.
+///
+/// Equals `eval_path(..).last()` but allocates nothing; the optimizer
+/// objective only needs the endpoint.
+#[must_use]
+pub fn eval_path_end(
+    params: &[f64],
+    n_clothoids: usize,
+    start: &super::pose::Pose,
+    n_steps: usize,
+) -> ClothoidState {
+    let mut state = ClothoidState {
+        x: start.x,
+        y: start.y,
+        theta: start.angle,
+    };
+    for i in 0..n_clothoids {
+        let base = 4 * i;
+        let l = params[base].max(0.0);
+        if l > 1e-10 {
+            state.x += l * state.theta.cos();
+            state.y += l * state.theta.sin();
+        }
+        let clen = params[base + 3].max(1e-6);
+        state = integrate_clothoid_end(state, params[base + 1], params[base + 2], clen, n_steps);
+    }
+    let l_final = params[4 * n_clothoids].max(0.0);
+    if l_final > 1e-10 {
+        state.x += l_final * state.theta.cos();
+        state.y += l_final * state.theta.sin();
+    }
+    state
 }
 
 /// Evaluates the full path described by a flat parameter vector, returning

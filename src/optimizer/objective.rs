@@ -5,15 +5,15 @@
 //! symmetry deviations, and other geometric properties.
 
 use super::angle::angle_diff;
-use super::path::eval_path;
-use super::state::ClothoidState;
+use super::path::eval_path_end;
 
 /// Symmetry mode for the objective function.
 ///
 /// Controls when the symmetry penalty term is active.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum SymmetryMode {
-    /// Enable symmetry penalty only when start/end poses are mirror-symmetric.
+    /// Enable symmetry penalty only when the task is point-symmetric
+    /// (equal start and end headings, see [`is_symmetric_task`]).
     #[default]
     Auto,
     /// Always disable symmetry penalty.
@@ -26,8 +26,8 @@ pub enum SymmetryMode {
 ///
 /// Each term has an associated weight; setting a weight to `0.0` disables that term.
 ///
-/// Use `PlanObjective::default()` for legacy-compatible behaviour (bit-compatible
-/// with the original `compute_error`). Use `PlanObjective::recommended()` for the
+/// `PlanObjective::default()` penalises only endpoint error, negative and very
+/// short lengths, and total length. Use `PlanObjective::recommended()` for the
 /// full set of tuned penalties.
 #[derive(Clone, Debug)]
 pub struct PlanObjective {
@@ -187,13 +187,7 @@ impl PlanObjective {
             min_seg_penalty += self.w_min_seg_len * (self.min_seg_len - l_final).powi(2);
         }
 
-        let pts = eval_path(params, n_clothoids, start, 20);
-        let default = ClothoidState {
-            x: start.x,
-            y: start.y,
-            theta: start.angle,
-        };
-        let last = pts.last().unwrap_or(&default);
+        let last = eval_path_end(params, n_clothoids, start, 20);
 
         if last.x.is_nan() || last.y.is_nan() || last.theta.is_nan() {
             return 1e10;
@@ -214,11 +208,11 @@ impl PlanObjective {
 
         let endpoint_kappa_term = {
             let mut t = 0.0;
-            if self.w_kappa_start_zero > 0.0 {
+            if self.w_kappa_start_zero > 0.0 && n_clothoids > 0 {
                 let ks0 = params[1];
                 t += self.w_kappa_start_zero * ks0 * ks0;
             }
-            if self.w_kappa_end_zero > 0.0 {
+            if self.w_kappa_end_zero > 0.0 && n_clothoids > 0 {
                 let ke_last = params[4 * (n_clothoids - 1) + 2];
                 t += self.w_kappa_end_zero * ke_last * ke_last;
             }
@@ -226,15 +220,10 @@ impl PlanObjective {
         };
 
         if self.w_sign_flips > 0.0 && n_clothoids >= 2 {
-            let kappa_avg: Vec<f64> = (0..n_clothoids)
-                .map(|i| {
-                    let base = 4 * i;
-                    f64::midpoint(params[base + 1], params[base + 2])
-                })
-                .collect();
+            let kappa_avg = |i: usize| f64::midpoint(params[4 * i + 1], params[4 * i + 2]);
             for i in 0..n_clothoids - 1 {
-                let ka = kappa_avg[i];
-                let kb = kappa_avg[i + 1];
+                let ka = kappa_avg(i);
+                let kb = kappa_avg(i + 1);
                 if ka.abs() < 1e-3 || kb.abs() < 1e-3 {
                     continue;
                 }
@@ -283,75 +272,38 @@ impl PlanObjective {
     }
 }
 
-/// Checks whether the start and end poses are mirror-symmetric around the midpoint.
+/// Checks whether the task is point-symmetric about the chord midpoint.
 ///
-/// Returns true when reflecting `end` through the midpoint and flipping the heading
-/// reproduces `start` within a tight tolerance.
+/// A 180° rotation about the midpoint swaps the start and end positions for
+/// any pair of poses. Traversed backwards, the rotated path solves the same
+/// task exactly when both headings are equal (e.g. an S-curve or lane change).
+/// Only then can the path match its mirror image.
 #[must_use]
 pub fn is_symmetric_task(start: &super::pose::Pose, end: &super::pose::Pose) -> bool {
-    let mid_x = f64::midpoint(start.x, end.x);
-    let mid_y = f64::midpoint(start.y, end.y);
-
-    let reflected_end_x = 2.0 * mid_x - end.x;
-    let reflected_end_y = 2.0 * mid_y - end.y;
-
-    let pos_tol = 1e-6;
-    let angle_tol = 1e-6;
-
-    let dx = (start.x - reflected_end_x).abs();
-    let dy = (start.y - reflected_end_y).abs();
-
-    let reflected_angle = (end.angle + std::f64::consts::PI) % (2.0 * std::f64::consts::PI);
-    let angle_d = angle_diff(start.angle, reflected_angle).abs();
-
-    dx < pos_tol && dy < pos_tol && angle_d < angle_tol
+    angle_diff(start.angle, end.angle).abs() < 1e-6
 }
 
 /// Computes the squared L2 distance between a parameter vector and its mirror image.
 ///
-/// Mirror: reverse segment order, negate curvatures.
+/// Mirror: the path traversed backwards after a 180° rotation. Clothoid
+/// order is reversed, each `(ks, ke)` becomes `(-ke, -ks)`, and the straight
+/// pieces are reversed too (`l_i` becomes `l_{n-i}`).
 fn symmetry_distance(params: &[f64], n_clothoids: usize) -> f64 {
-    if n_clothoids == 0 {
-        return 0.0;
-    }
-    let n_params = 4 * n_clothoids + 1;
-    let mut mirrored = vec![0.0f64; n_params];
-
-    for i in 0..n_clothoids {
-        let rev = n_clothoids - 1 - i;
-        let src_base = 4 * rev;
-        let dst_base = 4 * i;
-        mirrored[dst_base] = params[src_base];
-        mirrored[dst_base + 1] = -params[src_base + 2];
-        mirrored[dst_base + 2] = -params[src_base + 1];
-        mirrored[dst_base + 3] = params[src_base + 3];
-    }
-    mirrored[n_params - 1] = params[n_params - 1];
-
+    let n = n_clothoids;
     let mut sum = 0.0;
-    for i in 0..n_params {
-        let d = params[i] - mirrored[i];
+    for i in 0..=n {
+        let d = params[4 * i] - params[4 * (n - i)];
         sum += d * d;
     }
+    for i in 0..n {
+        let src = 4 * (n - 1 - i);
+        let dst = 4 * i;
+        let d_ks = params[dst + 1] + params[src + 2];
+        let d_ke = params[dst + 2] + params[src + 1];
+        let d_len = params[dst + 3] - params[src + 3];
+        sum += d_ks * d_ks + d_ke * d_ke + d_len * d_len;
+    }
     sum
-}
-
-/// Computes the scalar optimization objective for a path described by `params`.
-///
-/// The objective penalises:
-/// - Distance² from the path endpoint to `end.x/y` (weight 10)
-/// - Angle error² at the endpoint (weight 5)
-/// - Negative segment lengths (soft constraint, weight 100)
-/// - Very short clothoid arcs (soft constraint, weight 10)
-/// - Total path length (regularisation, weight 0.001)
-#[must_use]
-pub fn compute_error(
-    params: &[f64],
-    n_clothoids: usize,
-    start: &super::pose::Pose,
-    end: &super::pose::Pose,
-) -> f64 {
-    PlanObjective::default().compute(params, n_clothoids, start, end)
 }
 
 /// Returns the un-weighted `(position_error, |angle_error|)` for a candidate path.
@@ -365,13 +317,7 @@ pub fn compute_end_errors(
     start: &super::pose::Pose,
     end: &super::pose::Pose,
 ) -> (f64, f64) {
-    let pts = eval_path(params, n_clothoids, start, 20);
-    let default = ClothoidState {
-        x: start.x,
-        y: start.y,
-        theta: start.angle,
-    };
-    let last = pts.last().unwrap_or(&default);
+    let last = eval_path_end(params, n_clothoids, start, 20);
     let dist = ((last.x - end.x).powi(2) + (last.y - end.y).powi(2)).sqrt();
     let ad = angle_diff(last.theta, end.angle).abs();
     (dist, ad)
@@ -413,53 +359,32 @@ mod tests {
     }
 
     #[test]
-    fn compute_error_perfect_solution() {
+    fn default_objective_perfect_solution() {
         let start = Pose::new(0.0, 0.0, 0.0);
         let end = Pose::new(5.0, 0.0, 0.0);
         let params = [0.0, 0.0, 0.0, 5.0, 0.0];
-        let err = compute_error(&params, 1, &start, &end);
+        let err = PlanObjective::default().compute(&params, 1, &start, &end);
         assert!(err < 0.01, "err = {err}");
     }
 
     #[test]
-    fn compute_error_negative_length_penalty() {
+    fn default_objective_negative_length_penalty() {
         let start = Pose::new(0.0, 0.0, 0.0);
         let end = Pose::new(5.0, 0.0, 0.0);
         let params_ok = [0.0, 0.0, 0.0, 5.0, 0.0];
         let params_neg = [-2.0, 0.0, 0.0, 5.0, 0.0];
-        let err_ok = compute_error(&params_ok, 1, &start, &end);
-        let err_neg = compute_error(&params_neg, 1, &start, &end);
+        let err_ok = PlanObjective::default().compute(&params_ok, 1, &start, &end);
+        let err_neg = PlanObjective::default().compute(&params_neg, 1, &start, &end);
         assert!(err_neg > err_ok, "negative l should incur extra penalty");
     }
 
     #[test]
-    fn compute_error_wrong_end() {
+    fn default_objective_wrong_end() {
         let start = Pose::new(0.0, 0.0, 0.0);
         let end = Pose::new(10.0, 5.0, 1.0);
         let params = [0.0, 0.0, 0.0, 5.0, 0.0];
-        let err = compute_error(&params, 1, &start, &end);
+        let err = PlanObjective::default().compute(&params, 1, &start, &end);
         assert!(err > 100.0, "err = {err}");
-    }
-
-    #[test]
-    fn plan_objective_default_matches_compute_error() {
-        let start = Pose::new(0.0, 0.0, 0.0);
-        let end = Pose::new(5.0, 0.0, 0.0);
-        let params = [0.0, 0.0, 0.0, 5.0, 0.0];
-        let err_old = compute_error(&params, 1, &start, &end);
-        let err_new = PlanObjective::default().compute(&params, 1, &start, &end);
-        assert!(
-            (err_old - err_new).abs() < 1e-12,
-            "default mismatch: {err_old} vs {err_new}"
-        );
-
-        let params2 = [-2.0, 0.5, -0.3, 0.05, 1.0];
-        let err_old2 = compute_error(&params2, 1, &start, &end);
-        let err_new2 = PlanObjective::default().compute(&params2, 1, &start, &end);
-        assert!(
-            (err_old2 - err_new2).abs() < 1e-12,
-            "default mismatch on penalized params: {err_old2} vs {err_new2}"
-        );
     }
 
     #[test]
@@ -622,23 +547,39 @@ mod tests {
 
     #[test]
     fn plan_objective_symmetry_detection_auto() {
-        let start = Pose::new(-3.0, 0.0, 0.0);
-        let end = Pose::new(3.0, 0.0, PI);
-
-        assert!(is_symmetric_task(&start, &end), "should detect symmetry");
-
-        let asymmetric_end = Pose::new(3.0, 0.0, 0.0);
-        assert!(
-            !is_symmetric_task(&start, &asymmetric_end),
-            "should not detect asymmetry"
-        );
+        // Lane change: equal headings → point-symmetric.
+        let start = Pose::new(0.0, 0.0, 0.0);
+        assert!(is_symmetric_task(&start, &Pose::new(5.0, 2.0, 0.0)));
+        assert!(is_symmetric_task(&start, &Pose::new(5.0, 2.0, 2.0 * PI)));
+        // U-turn: no mirror solution exists (net turn must be π, mirror forces 0).
+        assert!(!is_symmetric_task(&start, &Pose::new(6.0, 0.0, PI)));
     }
 
     #[test]
     fn plan_objective_symmetry_distance_zero_for_mirror() {
-        let params: Vec<f64> = vec![0.0, 1.0, 2.0, 3.0, 0.0, -2.0, -1.0, 3.0, 0.0];
+        // S-curve with swapped straights: l0=1, l1=2, l2=1.
+        let params: Vec<f64> = vec![1.0, 1.0, 2.0, 3.0, 2.0, -2.0, -1.0, 3.0, 1.0];
         let dist = symmetry_distance(&params, 2);
         assert!(dist < 1e-12, "mirror distance should be ~0, got {dist}");
+    }
+
+    #[test]
+    fn plan_objective_symmetry_distance_sees_straights() {
+        // One clothoid: leading and trailing straight must match.
+        let params = [1.0, 0.0, 0.0, 1.0, 3.0];
+        assert!((symmetry_distance(&params, 1) - 8.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn plan_objective_zero_clothoids_does_not_panic() {
+        let obj = PlanObjective {
+            w_kappa_start_zero: 1.0,
+            w_kappa_end_zero: 1.0,
+            ..PlanObjective::default()
+        };
+        let start = Pose::new(0.0, 0.0, 0.0);
+        let end = Pose::new(1.0, 0.0, 0.0);
+        assert!(obj.compute(&[1.0], 0, &start, &end) < 0.01);
     }
 
     #[test]
@@ -649,5 +590,26 @@ mod tests {
         assert_eq!(a, b);
         assert_ne!(a, c);
         assert_eq!(format!("{a:?}"), "Auto");
+    }
+}
+
+/// Kani proofs for the parameter-index arithmetic.
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    /// `symmetry_distance` stays in bounds for every `n ≤ 3` with a
+    /// correctly sized parameter vector (`4n + 1`) and never goes negative.
+    #[kani::proof]
+    #[kani::unwind(14)]
+    fn symmetry_distance_in_bounds() {
+        let n: usize = kani::any();
+        kani::assume(n <= 3);
+        let params: [f64; 13] = kani::any();
+        for v in params {
+            kani::assume(v.is_finite() && v.abs() < 1e6);
+        }
+        let d = symmetry_distance(&params[..4 * n + 1], n);
+        assert!(d >= 0.0);
     }
 }

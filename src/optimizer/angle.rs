@@ -7,7 +7,7 @@
 pub fn angle_diff(a: f64, b: f64) -> f64 {
     let pi = std::f64::consts::PI;
     let d = (a - b) % (2.0 * pi);
-    if d < -pi {
+    if d <= -pi {
         d + 2.0 * pi
     } else if d > pi {
         d - 2.0 * pi
@@ -67,5 +67,24 @@ mod tests {
     fn angle_diff_half_circle() {
         let d = angle_diff(PI, 0.0);
         assert!((d - PI).abs() < 1e-10);
+        // -π is excluded from the range: it maps to +π.
+        assert_eq!(angle_diff(0.0, PI), PI);
+    }
+}
+
+/// Kani proofs for the wrapping range.
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    /// For finite inputs of moderate size the result lies in `(-π, π]`.
+    #[kani::proof]
+    fn angle_diff_in_range() {
+        let a: f64 = kani::any();
+        let b: f64 = kani::any();
+        kani::assume(a.is_finite() && b.is_finite() && a.abs() < 1e3 && b.abs() < 1e3);
+        let d = angle_diff(a, b);
+        let pi = std::f64::consts::PI;
+        assert!(d > -pi && d <= pi);
     }
 }

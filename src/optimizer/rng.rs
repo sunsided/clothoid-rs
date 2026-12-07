@@ -46,7 +46,6 @@ impl Lcg {
     }
 }
 
-#[cfg(feature = "cma-es")]
 /// Generate a standard normal variate using Box-Muller transform over the given LCG.
 ///
 /// Returns a value drawn from N(0, 1).
@@ -97,7 +96,6 @@ mod tests {
         assert_ne!(seq_a, seq_b);
     }
 
-    #[cfg(feature = "cma-es")]
     #[test]
     fn randn_mean_near_zero() {
         let mut lcg = Lcg::new(99);
@@ -107,7 +105,6 @@ mod tests {
         assert!(mean.abs() < 0.05, "randn mean = {mean}");
     }
 
-    #[cfg(feature = "cma-es")]
     #[test]
     fn randn_variance_near_one() {
         let mut lcg = Lcg::new(99);
@@ -116,5 +113,19 @@ mod tests {
         let mean = vals.iter().sum::<f64>() / n as f64;
         let var = vals.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / n as f64;
         assert!((var - 1.0).abs() < 0.1, "randn variance = {var}");
+    }
+}
+
+/// Kani proofs for the generator's output range.
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    /// `next_val` stays in `[0, 1)` for every possible internal state.
+    #[kani::proof]
+    fn next_val_in_unit_interval() {
+        let mut lcg = Lcg::new(kani::any());
+        let v = lcg.next_val();
+        assert!((0.0..1.0).contains(&v));
     }
 }

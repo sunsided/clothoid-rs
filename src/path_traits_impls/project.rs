@@ -5,6 +5,8 @@
 
 use path_traits::{Path, PathError, Point};
 
+use crate::optimizer::integrate_clothoid;
+
 /// Coarse samples a clothoid arc and returns the arc-length `s` of the nearest sample.
 ///
 /// Returns `(s_best, d_best², bucket_start_s, bucket_end_s)` where the bucket
@@ -22,13 +24,24 @@ pub(crate) fn coarse_project(
         return Err(PathError::degenerate("zero-length arc"));
     }
 
+    // One integration pass yields every grid sample `i·length/n_steps`;
+    // calling `sample_at` per sample would re-integrate from 0 each time.
+    let states = integrate_clothoid(
+        arc.start.x,
+        arc.start.y,
+        arc.start.angle,
+        arc.ks,
+        arc.ke,
+        length,
+        n_steps,
+    );
+
     let mut best_s = 0.0;
     let mut best_d2 = f64::MAX;
 
-    for i in 0..=n_steps {
+    for (i, st) in states.iter().enumerate() {
         let s = (i as f64) * length / (n_steps as f64);
-        let pt = arc.sample_at(s)?;
-        let d = query.displacement(pt);
+        let d = query.displacement(crate::Point2 { x: st.x, y: st.y });
         let d2 = d.dot(d);
         if d2 < best_d2 {
             best_d2 = d2;

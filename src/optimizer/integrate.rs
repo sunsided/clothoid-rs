@@ -93,6 +93,28 @@ pub fn integrate_clothoid(
     pts
 }
 
+/// Integrates a clothoid arc like [`integrate_clothoid`], returning only the
+/// final state. Allocation-free; used in the optimizer's hot loop.
+#[must_use]
+#[allow(clippy::cast_precision_loss)]
+pub fn integrate_clothoid_end(
+    start: ClothoidState,
+    ks: f64,
+    ke: f64,
+    length: f64,
+    n_steps: usize,
+) -> ClothoidState {
+    if length <= 0.0 || n_steps == 0 {
+        return start;
+    }
+    let h = length / n_steps as f64;
+    let mut state = start;
+    for step in 0..n_steps {
+        state = rk4_step(state, ks, ke, length, step as f64 * h, h);
+    }
+    state
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(

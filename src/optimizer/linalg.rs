@@ -40,13 +40,10 @@ pub fn jacobi_eigen(a: &mut [f64], n: usize, e: &mut [f64], v: &mut [f64], max_i
                     continue;
                 }
                 let h = e[iq] - e[ip];
-                let t = if h.abs() < 1e-30 {
-                    g / h.abs().max(1e-30)
-                } else {
-                    let theta = h / (2.0 * g);
-                    let sgn = if theta > 0.0 { 1.0 } else { -1.0 };
-                    sgn / (theta.abs() + (theta * theta + 1.0).sqrt())
-                };
+                // g ≠ 0 here, so theta is finite; h = 0 gives a 45° rotation.
+                let theta = h / (2.0 * g);
+                let sgn = if theta > 0.0 { 1.0 } else { -1.0 };
+                let t = sgn / (theta.abs() + (theta * theta + 1.0).sqrt());
                 let c = 1.0 / (t * t + 1.0).sqrt();
                 let s = t * c;
                 let tau = s / (1.0 + c);
@@ -119,6 +116,17 @@ mod tests {
         for i in 0..n {
             assert!((e[i] - 1.0).abs() < 1e-8, "eigenvalue[{i}] = {}", e[i]);
         }
+    }
+
+    #[test]
+    fn jacobi_eigen_equal_diagonal() {
+        let mut a = vec![1.0, 0.5, 0.5, 1.0];
+        let mut e = vec![0.0; 2];
+        let mut v = vec![0.0; 4];
+        jacobi_eigen(&mut a, 2, &mut e, &mut v, 50);
+        e.sort_by(f64::total_cmp);
+        assert!((e[0] - 0.5).abs() < 1e-12, "e = {e:?}");
+        assert!((e[1] - 1.5).abs() < 1e-12, "e = {e:?}");
     }
 
     #[test]

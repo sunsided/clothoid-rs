@@ -3,11 +3,7 @@
 //! This module provides a stateful fitter that incrementally optimizes a path
 //! between two 2D poses using a pluggable [`Planner`] strategy.
 
-#[cfg(feature = "cma-es")]
-#[cfg_attr(docsrs, doc(cfg(feature = "cma-es")))]
 use crate::optimizer::CmaEs;
-#[cfg(feature = "nelder-mead")]
-#[cfg_attr(docsrs, doc(cfg(feature = "nelder-mead")))]
 use crate::optimizer::NelderMead;
 use crate::optimizer::{
     DEFAULT_RNG_SEED, Lcg, Optimizer, PathSegment, PlanObjective, Pose, SegmentKind,
@@ -59,13 +55,14 @@ pub struct PathFit {
 pub struct FitConfig {
     /// Maximum number of clothoid segments to try before restarting.
     pub max_segments: usize,
-    /// Maximum absolute curvature allowed for any segment.
-    pub max_kappa: f64,
     /// Tolerance for position error to consider a fit successful.
     pub tol_pos: f64,
     /// Tolerance for angle error to consider a fit successful.
     pub tol_angle: f64,
     /// The optimization objective with weighted terms.
+    ///
+    /// `objective.max_kappa` is the curvature bound; it also scales the
+    /// random initial curvatures.
     pub objective: PlanObjective,
 }
 
@@ -73,7 +70,6 @@ impl Default for FitConfig {
     fn default() -> Self {
         Self {
             max_segments: 2,
-            max_kappa: 2.0,
             tol_pos: 0.05,
             tol_angle: 0.05,
             objective: PlanObjective::recommended(),
@@ -115,13 +111,12 @@ pub struct DefaultPlanner<O: Optimizer> {
     lcg: Lcg,
 }
 
-#[cfg(feature = "nelder-mead")]
-#[cfg_attr(docsrs, doc(cfg(feature = "nelder-mead")))]
-impl DefaultPlanner<NelderMead> {
+impl<O: Optimizer> DefaultPlanner<O> {
+    /// Creates a planner around the given optimizer.
     #[must_use]
-    pub fn new() -> Self {
+    pub fn with_optimizer(optimizer: O) -> Self {
         Self {
-            optimizer: NelderMead,
+            optimizer,
             best_fit: None,
             exploration: None,
             log: Vec::new(),
@@ -134,30 +129,25 @@ impl DefaultPlanner<NelderMead> {
     }
 }
 
-#[cfg(feature = "nelder-mead")]
-#[cfg_attr(docsrs, doc(cfg(feature = "nelder-mead")))]
+impl DefaultPlanner<NelderMead> {
+    /// Creates a planner using Nelder-Mead.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::with_optimizer(NelderMead)
+    }
+}
+
 impl Default for DefaultPlanner<NelderMead> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-#[cfg(feature = "cma-es")]
-#[cfg_attr(docsrs, doc(cfg(feature = "cma-es")))]
 impl DefaultPlanner<CmaEs> {
+    /// Creates a planner using CMA-ES.
     #[must_use]
     pub fn new_cma() -> Self {
-        Self {
-            optimizer: CmaEs::new(DEFAULT_RNG_SEED),
-            best_fit: None,
-            exploration: None,
-            log: Vec::new(),
-            generation: 0,
-            last_gen: u64::MAX,
-            n_clothoids: 1,
-            restart_count: 0,
-            lcg: Lcg::new(DEFAULT_RNG_SEED),
-        }
+        Self::with_optimizer(CmaEs::new(DEFAULT_RNG_SEED))
     }
 }
 
@@ -190,7 +180,7 @@ impl<O: Optimizer> Planner for DefaultPlanner<O> {
             let r = self.lcg.next_val();
             *v = match idx % 4 {
                 0 => r * dist_est * 0.5,
-                1 | 2 => (r - 0.5) * 2.0 * config.max_kappa,
+                1 | 2 => (r - 0.5) * 2.0 * config.objective.max_kappa,
                 3 => r * dist_est * 1.5 + 0.1,
                 _ => 0.0,
             };
@@ -201,8 +191,7 @@ impl<O: Optimizer> Planner for DefaultPlanner<O> {
         let start_c = *start;
         let end_c = *end;
 
-        let mut obj = config.objective.clone();
-        obj.max_kappa = config.max_kappa;
+        let obj = &config.objective;
 
         let params =
             self.optimizer
@@ -288,20 +277,12 @@ pub struct FitState {
 
 impl Default for FitState {
     fn default() -> Self {
-        #[cfg(feature = "nelder-mead")]
-        {
-            Self::new()
-        }
-        #[cfg(all(not(feature = "nelder-mead"), feature = "cma-es"))]
-        {
-            Self::cma_es()
-        }
+        Self::new()
     }
 }
 
 impl FitState {
     /// Creates a new [`FitState`] with the default Nelder-Mead planner.
-    #[cfg(feature = "nelder-mead")]
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -310,7 +291,6 @@ impl FitState {
     }
 
     /// Creates a new [`FitState`] using the CMA-ES planner.
-    #[cfg(feature = "cma-es")]
     #[must_use]
     pub fn cma_es() -> Self {
         Self {
@@ -361,5 +341,42 @@ impl FitState {
     #[must_use]
     pub fn name(&self) -> &'static str {
         self.planner.name()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn step_finds_fit_and_generation_bump_clears_it() {
+        let start = Pose::new(0.0, 0.0, 0.0);
+        let end = Pose::new(4.0, 0.0, 0.0);
+        let config = FitConfig::default();
+        let mut fitter = FitState::new();
+
+        let best = (0..50)
+            .find_map(|_| fitter.step(&start, &end, &config).1)
+            .expect("straight-line task must converge");
+        assert!(best.pos_error < config.tol_pos, "pos = {}", best.pos_error);
+        assert!(
+            best.angle_error < config.tol_angle,
+            "ang = {}",
+            best.angle_error
+        );
+        assert_eq!(
+            fitter.best_fit().map(|b| b.total_error),
+            Some(best.total_error)
+        );
+
+        // New poses → caller bumps the generation; the old best must not survive.
+        fitter.bump_generation();
+        let far_end = Pose::new(0.0, 50.0, 3.0);
+        let (exploration, best) = fitter.step(&start, &far_end, &config);
+        assert!(exploration.is_some());
+        assert!(
+            best.is_none(),
+            "stale best fit leaked into a new generation"
+        );
     }
 }

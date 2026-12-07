@@ -158,6 +158,11 @@ impl FrenetFrame for ClothoidArc {
     }
 }
 
+/// Closest-point search: a coarse scan over `n_steps + 1` samples, then a
+/// golden-section refinement in the best bucket.
+///
+/// Limit: an arc that turns a full circle or more can pass within one
+/// sample spacing of itself; the scan may then refine on the wrong loop.
 impl Project for ClothoidArc {
     fn project(&self, p: Self::Point) -> Result<f64, Self::Error> {
         if self.length <= 0.0 {

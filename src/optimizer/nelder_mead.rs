@@ -131,17 +131,6 @@ fn nelder_mead_impl(f: &dyn Fn(&[f64]) -> f64, x0: &[f64], max_iter: usize) -> V
     simplex[best_idx].clone()
 }
 
-/// Minimises `f` starting from `x0` using the Nelder-Mead simplex method.
-///
-/// Standard coefficients: reflection α=1, expansion γ=2, contraction ρ=0.5,
-/// shrink σ=0.5.  NaN / ±∞ function values are replaced with `1e10`.
-///
-/// Returns the best parameter vector found within `max_iter` iterations.
-/// Returns an empty vector when `x0` is empty.
-pub fn nelder_mead(f: &dyn Fn(&[f64]) -> f64, x0: &[f64], max_iter: usize) -> Vec<f64> {
-    NelderMead.minimize(f, x0, max_iter)
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(
@@ -154,23 +143,24 @@ mod tests {
     )]
 
     use super::*;
-    use crate::optimizer::{compute_end_errors, compute_error, pose::Pose};
+    use crate::optimizer::{PlanObjective, compute_end_errors, pose::Pose};
 
     #[test]
     fn nelder_mead_empty() {
-        let result = nelder_mead(&|_: &[f64]| 0.0, &[], 100);
+        let result = NelderMead.minimize(&|_: &[f64]| 0.0, &[], 100);
         assert!(result.is_empty());
     }
 
     #[test]
     fn nelder_mead_1d_quadratic() {
-        let result = nelder_mead(&|x: &[f64]| (x[0] - 3.0).powi(2), &[0.0], 2000);
+        let result = NelderMead.minimize(&|x: &[f64]| (x[0] - 3.0).powi(2), &[0.0], 2000);
         assert!((result[0] - 3.0).abs() < 0.01, "result = {}", result[0]);
     }
 
     #[test]
     fn nelder_mead_2d_bowl() {
-        let result = nelder_mead(&|x: &[f64]| x[0] * x[0] + x[1] * x[1], &[5.0, -3.0], 2000);
+        let result =
+            NelderMead.minimize(&|x: &[f64]| x[0] * x[0] + x[1] * x[1], &[5.0, -3.0], 2000);
         assert!(result[0].abs() < 0.01, "x = {}", result[0]);
         assert!(result[1].abs() < 0.01, "y = {}", result[1]);
     }
@@ -178,7 +168,7 @@ mod tests {
     #[test]
     fn nelder_mead_3d_bowl() {
         let f = |x: &[f64]| x[0].powi(2) + 2.0 * x[1].powi(2) + 3.0 * x[2].powi(2);
-        let result = nelder_mead(&f, &[-2.0, 4.0, 1.0], 3000);
+        let result = NelderMead.minimize(&f, &[-2.0, 4.0, 1.0], 3000);
         assert!(result[0].abs() < 0.05);
         assert!(result[1].abs() < 0.05);
         assert!(result[2].abs() < 0.05);
@@ -186,7 +176,7 @@ mod tests {
 
     #[test]
     fn nelder_mead_nan_objective() {
-        let result = nelder_mead(&|_: &[f64]| f64::NAN, &[1.0, 2.0], 50);
+        let result = NelderMead.minimize(&|_: &[f64]| f64::NAN, &[1.0, 2.0], 50);
         assert_eq!(result.len(), 2);
     }
 
@@ -196,7 +186,11 @@ mod tests {
         let end = Pose::new(5.0, 0.0, 0.0);
         let x0 = vec![0.0, 0.0, 0.0, 5.0, 0.0];
         let n = 1;
-        let params = nelder_mead(&|p: &[f64]| compute_error(p, n, &start, &end), &x0, 1000);
+        let params = NelderMead.minimize(
+            &|p: &[f64]| PlanObjective::default().compute(p, n, &start, &end),
+            &x0,
+            1000,
+        );
         let (pos_err, angle_err) = compute_end_errors(&params, n, &start, &end);
         assert!(pos_err < 0.01, "pos_err = {pos_err}");
         assert!(angle_err < 0.01, "angle_err = {angle_err}");
@@ -209,7 +203,11 @@ mod tests {
         let end = Pose::new(1.0, 1.0, PI / 2.0);
         let x0 = vec![0.0, 1.0, 0.0, 2.0, 0.0];
         let n = 1;
-        let params = nelder_mead(&|p: &[f64]| compute_error(p, n, &start, &end), &x0, 2000);
+        let params = NelderMead.minimize(
+            &|p: &[f64]| PlanObjective::default().compute(p, n, &start, &end),
+            &x0,
+            2000,
+        );
         let (pos_err, angle_err) = compute_end_errors(&params, n, &start, &end);
         assert!(pos_err < 0.1, "pos_err = {pos_err}");
         assert!(angle_err < 0.1, "angle_err = {angle_err}");

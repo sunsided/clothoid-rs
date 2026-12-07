@@ -182,7 +182,6 @@ impl SharedState {
             fit_state: FitState::new(),
             config: FitConfig {
                 max_segments: 2,
-                max_kappa: 2.0,
                 tol_pos: 0.05,
                 tol_angle: 0.05,
                 ..Default::default()
@@ -205,6 +204,11 @@ impl SharedState {
             OptimizerMode::NelderMead => OptimizerMode::CmaEs,
             OptimizerMode::CmaEs => OptimizerMode::NelderMead,
         };
+        self.reset_fit();
+    }
+
+    /// Restarts the fit with the optimizer selected in `optimizer_mode`.
+    fn reset_fit(&mut self) {
         self.fit_state = match self.optimizer_mode {
             OptimizerMode::NelderMead => FitState::new(),
             OptimizerMode::CmaEs => FitState::cma_es(),
@@ -847,11 +851,11 @@ impl App {
             .collect();
         let objective = state.config.objective.clone();
         let show_panel = state.show_objective_panel;
-        let max_kappa_ui = state.config.max_kappa;
+        let max_kappa_ui = state.config.objective.max_kappa;
         let (panel_x, panel_y) = draw_hud(
             &mut pixmap,
             state.config.max_segments,
-            state.config.max_kappa,
+            state.config.objective.max_kappa,
             best_fit,
             state.paused,
             state.optimizer_name(),
@@ -1019,7 +1023,7 @@ impl ApplicationHandler for App {
                     }
                     PhysicalKey::Code(KeyCode::KeyF) => {
                         let mut st = self.shared.lock().unwrap();
-                        st.fit_state = FitState::new();
+                        st.reset_fit();
                     }
                     PhysicalKey::Code(KeyCode::Equal) => {
                         let mut st = self.shared.lock().unwrap();
@@ -1035,11 +1039,13 @@ impl ApplicationHandler for App {
                     }
                     PhysicalKey::Code(KeyCode::BracketLeft) => {
                         let mut st = self.shared.lock().unwrap();
-                        st.config.max_kappa = (st.config.max_kappa * 0.8).max(0.05);
+                        st.config.objective.max_kappa =
+                            (st.config.objective.max_kappa * 0.8).max(0.05);
                     }
                     PhysicalKey::Code(KeyCode::BracketRight) => {
                         let mut st = self.shared.lock().unwrap();
-                        st.config.max_kappa = (st.config.max_kappa * 1.25).min(20.0);
+                        st.config.objective.max_kappa =
+                            (st.config.objective.max_kappa * 1.25).min(20.0);
                     }
                     PhysicalKey::Code(KeyCode::KeyW) => {
                         let mut st = self.shared.lock().unwrap();

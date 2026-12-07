@@ -87,9 +87,6 @@ impl Optimizer for CmaEs {
             c[i * n + i] = 1.0;
         }
 
-        let mut bd: Option<(Vec<f64>, Vec<f64>)> = None;
-        let mut eig_count = 0;
-
         let sanitize = |v: f64| {
             if v.is_nan() || v.is_infinite() {
                 1e10
@@ -102,23 +99,12 @@ impl Optimizer for CmaEs {
         let mut best_val = sanitize(f(&m));
 
         for generation in 0..max_iter {
-            let (b, d) = if let Some((bb, dd)) = &bd {
-                (bb.clone(), dd.clone())
-            } else {
-                let mut a_copy = c.clone();
-                let mut eigs = vec![0.0; n];
-                let mut v_mat = vec![0.0; n * n];
-                jacobi_eigen(&mut a_copy, n, &mut eigs, &mut v_mat, 50);
-                for val in &mut eigs {
-                    if *val < 1e-30 {
-                        *val = 1e-30;
-                    }
-                }
-                let d_vec: Vec<f64> = eigs.iter().map(|v| v.sqrt()).collect();
-                bd = Some((v_mat.clone(), d_vec.clone()));
-                eig_count = 0;
-                (v_mat, d_vec)
-            };
+            // C = B·diag(d²)·Bᵀ, recomputed every generation (n is small).
+            let mut a_copy = c.clone();
+            let mut eigs = vec![0.0; n];
+            let mut b = vec![0.0; n * n];
+            jacobi_eigen(&mut a_copy, n, &mut eigs, &mut b, 50);
+            let d: Vec<f64> = eigs.iter().map(|v| v.max(1e-30).sqrt()).collect();
 
             let mut arz: Vec<Vec<f64>> = Vec::with_capacity(lambda);
             let mut arx: Vec<Vec<f64>> = Vec::with_capacity(lambda);
@@ -172,11 +158,19 @@ impl Optimizer for CmaEs {
             }
             m = m_new;
 
+            // ps uses C^{-1/2}·Δm/σ = B·D⁻¹·Bᵀ·Δm/σ (isotropic frame).
             let inv_sigma = 1.0 / sigma;
+            let mut bt_delta = vec![0.0; n];
+            for (i, v) in bt_delta.iter_mut().enumerate() {
+                for j in 0..n {
+                    *v += b[j * n + i] * m_delta[j];
+                }
+                *v /= d[i];
+            }
             for i in 0..n {
                 let mut tmp = 0.0;
                 for j in 0..n {
-                    tmp += b[j * n + i] * m_delta[j];
+                    tmp += b[i * n + j] * bt_delta[j];
                 }
                 ps[i] = (1.0 - cs) * ps[i] + (cs * (2.0 - cs) * mu_eff).sqrt() * inv_sigma * tmp;
             }
@@ -186,7 +180,7 @@ impl Optimizer for CmaEs {
                 ps_norm2 += v * v;
             }
             #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-            let hsig = if ps_norm2 / (1.0 - (1.0 - cs).powi(2 * generation as i32))
+            let hsig = if ps_norm2 / (1.0 - (1.0 - cs).powi(2 * (generation as i32 + 1)))
                 < (2.4 + 4.0 / (n_d + 1.0)) * n_d
             {
                 1.0
@@ -194,21 +188,30 @@ impl Optimizer for CmaEs {
                 0.0
             };
 
+            // pc lives in the original frame: Δm/σ.
             for i in 0..n {
-                let mut tmp = 0.0;
-                for j in 0..n {
-                    tmp += b[j * n + i] * m_delta[j];
-                }
-                pc[i] = (1.0 - cc) * pc[i] + hsig * (cc * (2.0 - cc) * mu_eff).sqrt() * tmp;
+                pc[i] = (1.0 - cc) * pc[i]
+                    + hsig * (cc * (2.0 - cc) * mu_eff).sqrt() * m_delta[i] * inv_sigma;
             }
+
+            // Rank-μ update needs the selected steps y = B·D·z, not raw z.
+            let ary: Vec<Vec<f64>> = idx
+                .iter()
+                .take(mu)
+                .map(|&k| {
+                    let z = &arz[k];
+                    (0..n)
+                        .map(|i| (0..n).map(|j| b[i * n + j] * d[j] * z[j]).sum())
+                        .collect()
+                })
+                .collect();
 
             for i in 0..n {
                 for j in 0..=i {
                     let rank1 = pc[i] * pc[j];
                     let mut rank_mu = 0.0;
-                    for k in 0..mu {
-                        let arz_k = &arz[idx[k]];
-                        rank_mu += weights[k] * arz_k[i] * arz_k[j];
+                    for (w, y) in weights.iter().zip(&ary) {
+                        rank_mu += w * y[i] * y[j];
                     }
                     c[i * n + j] = (1.0 - c1 - cmu) * c[i * n + j] + c1 * rank1 + cmu * rank_mu;
                     c[j * n + i] = c[i * n + j];
@@ -221,11 +224,6 @@ impl Optimizer for CmaEs {
 
             if !(1e-20..=1e20).contains(&sigma) {
                 break;
-            }
-
-            eig_count += 1;
-            if eig_count >= 1 {
-                bd = None;
             }
         }
 
@@ -254,7 +252,7 @@ mod tests {
     )]
 
     use super::*;
-    use crate::optimizer::{compute_end_errors, compute_error, pose::Pose};
+    use crate::optimizer::{PlanObjective, compute_end_errors, pose::Pose};
     use std::f64::consts::PI;
 
     #[test]
@@ -290,6 +288,23 @@ mod tests {
     }
 
     #[test]
+    fn cmaes_rotated_ellipsoid() {
+        // Ill-conditioned (1e4) and rotated: only solvable if C adapts.
+        let f = |x: &[f64]| {
+            let n = x.len();
+            (0..n)
+                .map(|i| {
+                    let s: f64 = x[..=i].iter().sum();
+                    10f64.powf(4.0 * i as f64 / (n - 1) as f64) * s * s
+                })
+                .sum::<f64>()
+        };
+        let mut cma = CmaEs::new(DEFAULT_RNG_SEED).with_sigma0(0.5);
+        let result = cma.minimize(&f, &[1.0; 5], 2000);
+        assert!(f(&result) < 1e-10, "f = {}", f(&result));
+    }
+
+    #[test]
     fn cmaes_nan_objective() {
         let mut cma = CmaEs::new(DEFAULT_RNG_SEED).with_sigma0(0.5);
         let result = cma.minimize(&|_: &[f64]| f64::NAN, &[1.0, 2.0], 50);
@@ -322,7 +337,11 @@ mod tests {
         let x0 = vec![0.0, 0.0, 0.0, 5.0, 0.0];
         let n = 1;
         let mut cma = CmaEs::new(DEFAULT_RNG_SEED).with_sigma0(1.0);
-        let params = cma.minimize(&|p: &[f64]| compute_error(p, n, &start, &end), &x0, 500);
+        let params = cma.minimize(
+            &|p: &[f64]| PlanObjective::default().compute(p, n, &start, &end),
+            &x0,
+            500,
+        );
         let (pos_err, angle_err) = compute_end_errors(&params, n, &start, &end);
         assert!(pos_err < 0.1, "pos_err = {pos_err}");
         assert!(angle_err < 0.1, "angle_err = {angle_err}");
@@ -335,7 +354,11 @@ mod tests {
         let x0 = vec![0.0, 1.0, 0.0, 2.0, 0.0];
         let n = 1;
         let mut cma = CmaEs::new(DEFAULT_RNG_SEED).with_sigma0(0.5);
-        let params = cma.minimize(&|p: &[f64]| compute_error(p, n, &start, &end), &x0, 800);
+        let params = cma.minimize(
+            &|p: &[f64]| PlanObjective::default().compute(p, n, &start, &end),
+            &x0,
+            800,
+        );
         let (pos_err, angle_err) = compute_end_errors(&params, n, &start, &end);
         assert!(pos_err < 0.2, "pos_err = {pos_err}");
         assert!(angle_err < 0.2, "angle_err = {angle_err}");

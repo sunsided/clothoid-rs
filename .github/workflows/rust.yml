@@ -12,16 +12,11 @@ env:
 jobs:
   fmt-clippy-test:
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        toolchain: [stable, 1.92.0]
-
     steps:
       - uses: actions/checkout@v6
       - name: Install Rust
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: ${{ matrix.toolchain }}
           components: rustfmt, clippy
       - name: Format check
         run: cargo fmt --all --check
@@ -31,6 +26,25 @@ jobs:
         run: cargo build --workspace --verbose
       - name: Test
         run: cargo test --workspace --verbose
+      - name: Test (no default features)
+        run: cargo test --workspace --lib --tests --no-default-features
+
+  msrv:
+    name: MSRV (library only; dev-dependencies need newer Rust)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@1.85.0
+      - run: cargo check --lib --all-features
+
+  kani:
+    name: Kani proofs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: model-checking/kani-github-action@v1.1
+        with:
+          args: --lib --no-default-features
 
   dependencies:
     name: Dependency Submission

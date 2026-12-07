@@ -16,7 +16,7 @@ A Rust library for computing and fitting **Clothoids** (also known as **Euler sp
 - **Path fitting** — fit a smooth clothoid path between any two 2D poses (position + heading)
 - **Two optimizers** — Nelder-Mead (fast, default) and CMA-ES (robust on difficult landscapes)
 - **Configurable objective** — 12 tunable penalty weights for curvature, symmetry, segment length, G² continuity, etc.
-- **High-precision Fresnel integrals** — optional `fresnel` feature crate backend, or built-in approximation (Wilde 2009 / Abramowitz & Stegun)
+- **path-traits integration** — fitted paths as `path_traits::Path` (sample, heading, curvature, projection)
 - **Incremental fitting** — auto-escalates segment count and restarts with randomized initial conditions
 - **Interactive demo** — drag start/end poses, tweak weights in real time, watch the optimizer converge
 
@@ -109,7 +109,7 @@ Each weight cycles through a ladder: `0.0 → 0.01 → 0.05 → 0.1 → 0.25 →
 | **8** | `w_kappa_end_zero` | 0.0 | Non-zero curvature at the very end of the path. Useful when the path must exit into a straight segment. |
 | **9** | `w_min_seg_len` | 10.0 | Segments shorter than `min_seg_len` (default 0.0, so inactive by default). Eliminates degenerate micro-segments. |
 | **0** | `w_total_length` | 0.001 | Total path length. Acts as a regulariser — slightly prefers shorter paths. |
-| **Y** | Symmetry mode | Auto | Cycles: Auto → Off → On. When active, penalises asymmetry in mirror-symmetric tasks (start/end poses reflected across midpoint). |
+| **Y** | Symmetry mode | Auto | Cycles: Auto → Off → On. When active, penalises paths that differ from their point mirror. Auto enables it when start and end headings are equal (e.g. lane changes). |
 
 ### HUD Readouts
 
@@ -152,14 +152,14 @@ Each weight cycles through a ladder: `0.0 → 0.01 → 0.05 → 0.1 → 0.25 →
 - **`Clothoid`** — single spiral curve parameterised by scaling factor `a`
 - **`Pose`** — 2D pose `(x, y, angle)`
 - **`FitState`** — stateful incremental fitter; call `step()` each iteration
-- **`FitConfig`** — configuration (max segments, max κ, tolerances, objective)
-- **`PlanObjective`** — weighted penalty function; `recommended()` for tuned defaults, `default()` for legacy-compatible behaviour
+- **`FitConfig`** — configuration (max segments, tolerances, objective; the curvature bound is `objective.max_kappa`)
+- **`PlanObjective`** — weighted penalty function; `recommended()` for tuned defaults, `default()` for endpoint, length and negative-length terms only
 
 ### Feature Flags
 
 | Feature | Description |
 |---|---|
-| `fresnel` | Enables high-precision Fresnel integral computation via the external `fresnel` crate. When disabled (default), uses an auxiliary-function approximation. |
+| `path-traits` (default) | `ClothoidArc`, `LinearSegment`, `ClothoidPath` and `Vec2` implementing the [`path_traits`](https://crates.io/crates/path-traits) hierarchy. |
 
 ## Reading Material
 
