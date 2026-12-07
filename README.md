@@ -182,6 +182,16 @@ match path.intersection(&obstacle, 0.3, 0.25, 8) {
 }
 ```
 
+If the start pose is only known up to an error, `UncertainSweep` carries that error through the whole path as sparse polynomial zonotopes. `Disjoint` then holds for every allowed start pose:
+
+```rust,ignore
+use clothoid::collision::{PoseUncertainty, UncertainSweep};
+
+// ±0.1 in x and y, ±0.05 rad of heading
+let u = PoseUncertainty { dx: 0.1, dy: 0.1, dtheta: 0.05 };
+let verdict = path.intersection_uncertain(&obstacle, &u, 0.3, 0.25, 8);
+```
+
 ## Reading Material
 
 - [The Clothoid](https://pwayblog.com/2016/07/03/the-clothoid/)

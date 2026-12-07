@@ -166,7 +166,9 @@ mod collision_props {
     use super::*;
     use clothoid::ClothoidArc;
     use clothoid::collision::polyzonotope::{Interval, IntervalBox};
-    use clothoid::collision::{Intersection, Polytope, SweptVolume};
+    use clothoid::collision::{
+        Intersection, Polytope, PoseUncertainty, SweptVolume, UncertainSweep,
+    };
     use path_traits::Path;
 
     proptest! {
@@ -187,6 +189,32 @@ mod collision_props {
                 Interval::new(qy - eps, qy + eps),
             ]));
             prop_assert_ne!(arc.intersection(&point, radius, max_piece, 4), Intersection::Disjoint);
+        }
+
+        /// Soundness with an uncertain start: the footprint of the path started
+        /// at any allowed pose is never reported as `Disjoint`.
+        #[test]
+        fn uncertain_enclosure_covers_perturbed_paths(
+            ks in -2.0..2.0f64, ke in -2.0..2.0f64, len in 0.1..5.0f64, th in -PI..PI,
+            dx in 0.0..1.0f64, dy in 0.0..1.0f64, dth in 0.0..1.0f64,
+            ax in -1.0..=1.0f64, ay in -1.0..=1.0f64, at in -1.0..=1.0f64,
+            radius in 0.0..0.3f64, t in 0.0..=1.0f64, off_r in 0.0..0.999f64, off_a in -PI..PI,
+        ) {
+            let start = Pose::new(0.5, -1.0, th);
+            let arc = ClothoidArc { start, ks, ke, length: len, n_steps: 256 };
+            let moved = ClothoidArc {
+                start: Pose::new(start.x + dx * ax, start.y + dy * ay, th + dth * at),
+                ..arc
+            };
+            let p = moved.sample_at(t * len).unwrap();
+            let (qx, qy) = (p.x + off_r * radius * off_a.cos(), p.y + off_r * radius * off_a.sin());
+            let eps = 1e-6;
+            let point = Polytope::from_box(&IntervalBox(vec![
+                Interval::new(qx - eps, qx + eps),
+                Interval::new(qy - eps, qy + eps),
+            ]));
+            let u = PoseUncertainty { dx, dy, dtheta: dth };
+            prop_assert_ne!(arc.intersection_uncertain(&point, &u, radius, 0.5, 2), Intersection::Disjoint);
         }
     }
 }

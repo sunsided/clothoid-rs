@@ -82,7 +82,8 @@
 //! - `path-traits` (default) — enables `path_traits` integration with
 //!   [`ClothoidArc`], [`LinearSegment`], [`ClothoidPath`], and [`Vec2`].
 //! - `collision` — swept-footprint collision checks against convex obstacles
-//!   using zonotopes from the `polyzonotope` crate. Needs Rust 1.89.
+//!   using zonotopes from the `polyzonotope` crate, also with an uncertain
+//!   start pose. Needs Rust 1.89.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
