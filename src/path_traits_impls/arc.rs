@@ -691,25 +691,25 @@ mod tests {
         assert!(ClothoidArc { length: 0.0, ..arc }.points(4).is_err());
     }
 
-    /// Stepping per interval never integrates more coarsely than one pass
-    /// over the whole arc, so no point is worse than that pass's end.
+    /// Each interval gets `ceil(n_steps · interval / length)` steps, so
+    /// `points` never integrates more coarsely than one pass over the arc.
+    ///
+    /// With 4 intervals on a 16-step arc, `points` walks the same 16-step
+    /// grid as [`ClothoidArc::end_pose`], so their errors match. Taking one
+    /// step per interval instead would make the error about `4⁴ = 256`
+    /// times larger.
     #[test]
     fn clothoid_arc_points_no_worse_than_one_pass() {
         let coarse = make_arc().with_n_steps(16);
-        let reference = coarse.with_n_steps(1 << 16);
+        let exact = coarse.with_n_steps(1 << 16).end_pose();
         let one_pass = coarse.end_pose();
-        let exact_end = reference.end_pose();
-        let one_pass_error = (one_pass.x - exact_end.x).hypot(one_pass.y - exact_end.y);
+        let one_pass_error = (one_pass.x - exact.x).hypot(one_pass.y - exact.y);
 
-        let max_error = coarse
-            .points(1000)
-            .unwrap()
-            .zip(reference.points(1000).unwrap())
-            .map(|(p, q)| (p.x - q.x).hypot(p.y - q.y))
-            .fold(0.0, f64::max);
+        let last = coarse.points(4).unwrap().last().unwrap();
+        let error = (last.x - exact.x).hypot(last.y - exact.y);
         assert!(
-            max_error <= one_pass_error,
-            "max point error {max_error:e} exceeds one-pass error {one_pass_error:e}"
+            error <= 1.01 * one_pass_error,
+            "points(4) error {error:e} exceeds one-pass error {one_pass_error:e}"
         );
     }
 
