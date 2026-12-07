@@ -1,6 +1,6 @@
 [package]
 name = "clothoid"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Compute and fit clothoid (Euler/Cornu spiral) curves for smooth path planning and trajectory generation"
 authors = ["Markus Mayer <widemeadows@gmail.com>"]
