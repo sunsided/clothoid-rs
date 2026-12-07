@@ -128,7 +128,7 @@ impl ClothoidArc {
     ///
     /// Returns [`PathError::Degenerate`] if the arc has a non-positive
     /// length, if `spacing` is not a positive finite number, or if
-    /// `length / spacing` exceeds [`MAX_INTERVALS`](Self::MAX_INTERVALS).
+    /// `length / spacing` reaches [`MAX_INTERVALS`](Self::MAX_INTERVALS).
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
@@ -143,7 +143,7 @@ impl ClothoidArc {
             return Err(PathError::degenerate("spacing must be positive and finite"));
         }
         let n = (self.length / spacing).ceil();
-        if n > Self::MAX_INTERVALS as f64 {
+        if n >= Self::MAX_INTERVALS as f64 {
             return Err(PathError::degenerate(
                 "spacing too small for the arc length",
             ));
@@ -152,10 +152,13 @@ impl ClothoidArc {
         self.points(n as usize)
     }
 
-    /// Most intervals [`samples`](Self::samples) will produce.
+    /// Bound on the intervals [`samples`](Self::samples) will produce: it
+    /// yields fewer than this many.
     ///
     /// A tiny `spacing` would otherwise saturate the interval count to
-    /// `usize::MAX` and yield an iterator that never finishes.
+    /// `usize::MAX` and yield an iterator that never finishes. Staying
+    /// below `u32::MAX` keeps the `n + 1` points countable on 32-bit
+    /// targets too.
     pub const MAX_INTERVALS: usize = u32::MAX as usize;
 
     /// Length of each spiral in a symmetric transition that turns by `turn`
@@ -649,7 +652,7 @@ mod tests {
         assert_eq!(arc.samples(0.5).unwrap().count(), 11);
         assert_eq!(arc.samples(0.49).unwrap().count(), 12);
         assert_eq!(arc.samples(10.0).unwrap().count(), 2);
-        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY, 1e-300] {
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY, 1e-19, 1e-300] {
             assert!(arc.samples(bad).is_err(), "spacing {bad}");
         }
     }
