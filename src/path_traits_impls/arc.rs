@@ -90,6 +90,10 @@ impl ClothoidArc {
     /// Returns `n + 1` evenly spaced points from start to end, both included.
     ///
     /// `n` counts intervals, matching `(0..=n).map(|k| length * k / n)`.
+    /// The iterator steps from one point to the next, so the whole call costs
+    /// `O(n + n_steps)` RK4 steps. Points agree with [`Path::sample_at`] to
+    /// within the RK4 error listed at
+    /// [`DEFAULT_N_STEPS`](Self::DEFAULT_N_STEPS).
     ///
     /// # Errors
     ///
@@ -109,12 +113,19 @@ impl ClothoidArc {
         if n == 0 {
             return Err(PathError::degenerate("need at least one interval"));
         }
-        // `k / n` is exactly 1 at the end, so the last point is `end_pose`.
-        // shortcut: each point integrates from the start, O(n · n_steps);
-        // step incrementally if dense sampling of long arcs gets hot.
+        // Step from each point to the next: O(n + n_steps) RK4 steps in
+        // total, where calling `sample_at` per point costs O(n · n_steps).
+        let mut state = self.start_state();
+        let mut s = 0.0;
         Ok((0..=n).map(move |k| {
-            let (x, y, _) = self.integrate_to(self.length * (k as f64 / n as f64));
-            crate::Point2 { x, y }
+            // `k / n` is exactly 1 at the end, so the last point is at `length`.
+            let next = self.length * (k as f64 / n as f64);
+            state = self.advance(state, s, next);
+            s = next;
+            crate::Point2 {
+                x: state.x,
+                y: state.y,
+            }
         }))
     }
 
@@ -264,24 +275,51 @@ impl ClothoidArc {
 
     /// Integrates from `start` to arc-length `s` using RK4.
     fn integrate_to(&self, s_query: f64) -> (f64, f64, f64) {
-        if s_query <= 0.0 {
-            return (self.start.x, self.start.y, self.start.angle);
-        }
-        let n_eff = (self.n_steps as f64 * s_query / self.length)
-            .ceil()
-            .max(1.0) as usize;
-        // Step manually: `integrate_clothoid` would ramp curvature over
-        // `[0, s_query]` instead of the arc's full `[0, length]`.
-        let h = s_query / n_eff as f64;
-        let mut state = ClothoidState {
+        let state = self.advance(self.start_state(), 0.0, s_query);
+        (state.x, state.y, state.theta)
+    }
+
+    /// The RK4 state at `s = 0`.
+    fn start_state(&self) -> ClothoidState {
+        ClothoidState {
             x: self.start.x,
             y: self.start.y,
             theta: self.start.angle,
-        };
-        for step in 0..n_eff {
-            state = rk4_step(state, self.ks, self.ke, self.length, step as f64 * h, h);
         }
-        (state.x, state.y, state.theta)
+    }
+
+    /// Steps `state`, the arc's state at `from`, forward to `to`.
+    ///
+    /// Takes `ceil(n_steps · (to − from) / length)` steps, at least one, so
+    /// any span is integrated at least as finely as the whole arc. Returns
+    /// `state` unchanged if `to <= from`.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss,
+        reason = "step counts are positive and far below 2^53"
+    )]
+    fn advance(&self, state: ClothoidState, from: f64, to: f64) -> ClothoidState {
+        if to <= from {
+            return state;
+        }
+
+        let n_eff = (self.n_steps as f64 * (to - from) / self.length)
+            .ceil()
+            .max(1.0) as usize;
+        // Step manually: `integrate_clothoid` would ramp curvature over
+        // `[from, to]` instead of the arc's full `[0, length]`.
+        let h = (to - from) / n_eff as f64;
+        (0..n_eff).fold(state, |state, step| {
+            rk4_step(
+                state,
+                self.ks,
+                self.ke,
+                self.length,
+                from + step as f64 * h,
+                h,
+            )
+        })
     }
 }
 
@@ -630,20 +668,49 @@ mod tests {
     #[test]
     fn clothoid_arc_points_are_even_and_include_ends() {
         let arc = make_arc();
+        // `make_arc` turns 2.5 rad with 256 steps: under 1e-11 · length per
+        // the `DEFAULT_N_STEPS` table, so two results differ by less than this.
+        let tol = 1e-10 * arc.length;
         let points: Vec<_> = arc.points(10).unwrap().collect();
         assert_eq!(points.len(), 11);
         for (k, p) in points.iter().enumerate() {
             let expected = arc.sample_at(arc.length * k as f64 / 10.0).unwrap();
-            assert_eq!(*p, expected);
+            assert!(
+                (p.x - expected.x).hypot(p.y - expected.y) < tol,
+                "k={k}: got {p:?}, expected {expected:?}"
+            );
         }
-        assert!(arc.points(0).is_err());
 
-        // `0.1 * 3.0 / 3.0` overshoots 0.1; the last point must not.
+        // `0.1 * 3.0 / 3.0` overshoots 0.1; the last point must still be the end.
         let short = ClothoidArc { length: 0.1, ..arc };
         let last = short.points(3).unwrap().last().unwrap();
-        let end = short.end_pose();
-        assert_eq!((last.x, last.y), (end.x, end.y));
+        let exact = short.with_n_steps(1 << 16).end_pose();
+        assert!((last.x - exact.x).hypot(last.y - exact.y) < 1e-10 * short.length);
+
+        assert!(arc.points(0).is_err());
         assert!(ClothoidArc { length: 0.0, ..arc }.points(4).is_err());
+    }
+
+    /// Each interval gets `ceil(n_steps · interval / length)` steps, so
+    /// `points` never integrates more coarsely than one pass over the arc.
+    ///
+    /// With 4 intervals on a 16-step arc, `points` walks the same 16-step
+    /// grid as [`ClothoidArc::end_pose`], so their errors match. Taking one
+    /// step per interval instead would make the error about `4⁴ = 256`
+    /// times larger.
+    #[test]
+    fn clothoid_arc_points_no_worse_than_one_pass() {
+        let coarse = make_arc().with_n_steps(16);
+        let exact = coarse.with_n_steps(1 << 16).end_pose();
+        let one_pass = coarse.end_pose();
+        let one_pass_error = (one_pass.x - exact.x).hypot(one_pass.y - exact.y);
+
+        let last = coarse.points(4).unwrap().last().unwrap();
+        let error = (last.x - exact.x).hypot(last.y - exact.y);
+        assert!(
+            error <= 1.01 * one_pass_error,
+            "points(4) error {error:e} exceeds one-pass error {one_pass_error:e}"
+        );
     }
 
     #[test]
