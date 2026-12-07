@@ -160,6 +160,27 @@ Each weight cycles through a ladder: `0.0 → 0.01 → 0.05 → 0.1 → 0.25 →
 | Feature | Description |
 |---|---|
 | `path-traits` (default) | `ClothoidArc`, `LinearSegment`, `ClothoidPath` and `Vec2` implementing the [`path_traits`](https://crates.io/crates/path-traits) hierarchy. |
+| `collision` | Swept-footprint collision checks against convex obstacles, using zonotopes from [`polyzonotope`](https://crates.io/crates/polyzonotope). Needs Rust 1.89. |
+
+### Collision checks
+
+With the `collision` feature, every path type implements `SweptVolume`. It encloses the area a disk-shaped vehicle sweeps along the path in zonotopes, and checks them against obstacle polytopes:
+
+```rust,ignore
+use clothoid::collision::{Intersection, Polytope, SweptVolume};
+use clothoid::collision::polyzonotope::{Interval, IntervalBox};
+
+let obstacle = Polytope::from_box(&IntervalBox(vec![
+    Interval::new(10.0, 11.0),
+    Interval::new(-5.0, -4.0),
+]));
+// radius 0.3, pieces of at most 0.25, split budget 8 per piece
+match path.intersection(&obstacle, 0.3, 0.25, 8) {
+    Intersection::Disjoint => { /* proven clear (up to RK4 and f64 rounding) */ }
+    Intersection::Intersects => { /* collision found */ }
+    Intersection::Unknown => { /* refine: shorter pieces or more splits */ }
+}
+```
 
 ## Reading Material
 

@@ -160,3 +160,33 @@ mod path_traits_props {
         }
     }
 }
+
+#[cfg(feature = "collision")]
+mod collision_props {
+    use super::*;
+    use clothoid::ClothoidArc;
+    use clothoid::collision::polyzonotope::{Interval, IntervalBox};
+    use clothoid::collision::{Intersection, Polytope, SweptVolume};
+    use path_traits::Path;
+
+    proptest! {
+        /// Soundness: a point the footprint actually covers is never reported
+        /// as `Disjoint`.
+        #[test]
+        fn swept_enclosure_covers_footprint(
+            ks in -3.0..3.0f64, ke in -3.0..3.0f64, len in 0.1..6.0f64, th in -PI..PI,
+            radius in 0.0..0.5f64, max_piece in 0.05..2.0f64,
+            t in 0.0..=1.0f64, off_r in 0.0..0.999f64, off_a in -PI..PI,
+        ) {
+            let arc = ClothoidArc { start: Pose::new(0.5, -1.0, th), ks, ke, length: len, n_steps: 256 };
+            let p = arc.sample_at(t * len).unwrap();
+            let (qx, qy) = (p.x + off_r * radius * off_a.cos(), p.y + off_r * radius * off_a.sin());
+            let eps = 1e-6;
+            let point = Polytope::from_box(&IntervalBox(vec![
+                Interval::new(qx - eps, qx + eps),
+                Interval::new(qy - eps, qy + eps),
+            ]));
+            prop_assert_ne!(arc.intersection(&point, radius, max_piece, 4), Intersection::Disjoint);
+        }
+    }
+}

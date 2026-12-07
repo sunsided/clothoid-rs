@@ -81,6 +81,8 @@
 //!
 //! - `path-traits` (default) — enables `path_traits` integration with
 //!   [`ClothoidArc`], [`LinearSegment`], [`ClothoidPath`], and [`Vec2`].
+//! - `collision` — swept-footprint collision checks against convex obstacles
+//!   using zonotopes from the `polyzonotope` crate. Needs Rust 1.89.
 
 #![forbid(unsafe_code)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
@@ -101,6 +103,10 @@ pub mod path_traits_impls;
 #[cfg(feature = "path-traits")]
 #[cfg_attr(docsrs, doc(cfg(feature = "path-traits")))]
 pub use path_traits_impls::{ArcSegment, ClothoidArc, ClothoidPath, LinearSegment, Vec2};
+
+#[cfg(feature = "collision")]
+#[cfg_attr(docsrs, doc(cfg(feature = "collision")))]
+pub mod collision;
 
 /// A point in 2D Cartesian space.
 ///

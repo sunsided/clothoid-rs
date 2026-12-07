@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc e3e4e4e46555b6a79d942cb0ec89ba6c277e7e9a676833b28e87b115f9c183b8 # shrinks to ks = -1.8543300019786992, ke = -1.8655588464602266, len = 3.954199837618031, t = 0.9958737879066673
+cc 96bb55f5749e7ee7d1e212f0cfdcfd815022d029ccac160278618eb60249a1a6 # shrinks to ks = -1.3726444589129496, ke = 0.0, len = 4.173209027682291, th = 3.0050050783385007, radius = 0.0, max_piece = 1.8649326485428346, t = 0.6772391284725824, off_r = 0.0, off_a = 0.0
