@@ -9,7 +9,7 @@ use path_traits::{
     Tangent,
 };
 
-use crate::optimizer::{Pose, integrate_clothoid};
+use crate::optimizer::{ClothoidState, Pose, rk4_step};
 use crate::path_traits_impls::primitive::Vec2;
 use crate::path_traits_impls::project::{coarse_project, golden_section_refine};
 
@@ -61,24 +61,18 @@ impl ClothoidArc {
         let n_eff = (self.n_steps as f64 * s_query / self.length)
             .ceil()
             .max(1.0) as usize;
-        let states = integrate_clothoid(
-            self.start.x,
-            self.start.y,
-            self.start.angle,
-            self.ks,
-            self.ke,
-            s_query,
-            n_eff,
-        );
-        let last = states
-            .last()
-            .copied()
-            .unwrap_or(crate::optimizer::ClothoidState {
-                x: self.start.x,
-                y: self.start.y,
-                theta: self.start.angle,
-            });
-        (last.x, last.y, last.theta)
+        // Step manually: `integrate_clothoid` would ramp curvature over
+        // `[0, s_query]` instead of the arc's full `[0, length]`.
+        let h = s_query / n_eff as f64;
+        let mut state = ClothoidState {
+            x: self.start.x,
+            y: self.start.y,
+            theta: self.start.angle,
+        };
+        for step in 0..n_eff {
+            state = rk4_step(state, self.ks, self.ke, self.length, step as f64 * h, h);
+        }
+        (state.x, state.y, state.theta)
     }
 }
 
@@ -187,7 +181,7 @@ impl PathSegment for ClothoidArc {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::optimizer::ClothoidState;
+    use crate::optimizer::integrate_clothoid;
 
     fn make_arc() -> ClothoidArc {
         ClothoidArc {
@@ -223,6 +217,36 @@ mod tests {
         let last: &ClothoidState = states.last().unwrap();
         assert!((pt.x - last.x).abs() < 1e-6);
         assert!((pt.y - last.y).abs() < 1e-6);
+    }
+
+    /// Regression: partial samples must use the curvature ramp of the full
+    /// arc, not one compressed to `[0, s]`.
+    #[test]
+    fn clothoid_arc_partial_samples_match_full_integration() {
+        let arc = make_arc();
+        let n = 4096;
+        let states = integrate_clothoid(
+            arc.start.x,
+            arc.start.y,
+            arc.start.angle,
+            arc.ks,
+            arc.ke,
+            arc.length,
+            n,
+        );
+        for i in [n / 4, n / 2, 3 * n / 4] {
+            let s = arc.length * i as f64 / n as f64;
+            let pt = arc.sample_at(s).unwrap();
+            let expected = states[i];
+            assert!(
+                (pt.x - expected.x).abs() < 1e-6 && (pt.y - expected.y).abs() < 1e-6,
+                "s={s}: got ({}, {}), expected ({}, {})",
+                pt.x,
+                pt.y,
+                expected.x,
+                expected.y
+            );
+        }
     }
 
     #[test]
