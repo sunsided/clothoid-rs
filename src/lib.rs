@@ -37,20 +37,12 @@
 //! `Project`.
 //!
 #![cfg_attr(feature = "path-traits", doc = "```")]
-#![cfg_attr(feature = "path-traits", doc = "use clothoid::ClothoidArc;")]
-#![cfg_attr(feature = "path-traits", doc = "use clothoid::optimizer::Pose;")]
+#![cfg_attr(feature = "path-traits", doc = "use clothoid::prelude::*;")]
+#![cfg_attr(feature = "path-traits", doc = "")]
 #![cfg_attr(
     feature = "path-traits",
-    doc = "use path_traits::{Path, Heading, Curved};"
+    doc = "let arc = ClothoidArc::new(Pose::new(0.0, 0.0, 0.0), 0.0, 1.0, 5.0);"
 )]
-#![cfg_attr(feature = "path-traits", doc = "")]
-#![cfg_attr(feature = "path-traits", doc = "let arc = ClothoidArc {")]
-#![cfg_attr(feature = "path-traits", doc = "    start: Pose::new(0.0, 0.0, 0.0),")]
-#![cfg_attr(feature = "path-traits", doc = "    ks: 0.0,")]
-#![cfg_attr(feature = "path-traits", doc = "    ke: 1.0,")]
-#![cfg_attr(feature = "path-traits", doc = "    length: 5.0,")]
-#![cfg_attr(feature = "path-traits", doc = "    n_steps: 256,")]
-#![cfg_attr(feature = "path-traits", doc = "};")]
 #![cfg_attr(feature = "path-traits", doc = "")]
 #![cfg_attr(feature = "path-traits", doc = "let pt = arc.sample_at(2.5).unwrap();")]
 #![cfg_attr(
@@ -61,7 +53,16 @@
     feature = "path-traits",
     doc = "let curvature = arc.curvature_at(2.5).unwrap();"
 )]
+#![cfg_attr(
+    feature = "path-traits",
+    doc = "let points: Vec<Point2> = arc.samples(0.25).unwrap().collect();"
+)]
 #![cfg_attr(feature = "path-traits", doc = "```")]
+//!
+//! [`prelude`] re-exports the `path_traits` traits, so no direct
+//! dependency on that crate is needed. [`ClothoidArc::symmetric_pair`]
+//! replaces a polygon corner with a symmetric entry and exit spiral, the
+//! usual transition curve on roads and railways.
 //!
 //! Use [`Clothoid::into_arc`] to convert a `Clothoid` into a bounded arc:
 //!
@@ -97,13 +98,32 @@ pub use optimizer::{PlanObjective, SymmetryMode};
 pub use optimizer::CmaEs;
 pub use optimizer::NelderMead;
 pub use optimizer::Optimizer;
+pub use optimizer::Pose;
 
 #[cfg(feature = "path-traits")]
 #[cfg_attr(docsrs, doc(cfg(feature = "path-traits")))]
 pub mod path_traits_impls;
 #[cfg(feature = "path-traits")]
 #[cfg_attr(docsrs, doc(cfg(feature = "path-traits")))]
+pub use path_traits;
+#[cfg(feature = "path-traits")]
+#[cfg_attr(docsrs, doc(cfg(feature = "path-traits")))]
 pub use path_traits_impls::{ArcSegment, ClothoidArc, ClothoidPath, LinearSegment, Vec2};
+
+/// The types and traits needed to build and sample paths.
+///
+/// `use clothoid::prelude::*;` brings in the path types, [`Pose`],
+/// [`Point2`] and the `path_traits` traits whose methods they implement,
+/// so no direct `path-traits` dependency is needed.
+#[cfg(feature = "path-traits")]
+#[cfg_attr(docsrs, doc(cfg(feature = "path-traits")))]
+pub mod prelude {
+    pub use crate::{ArcSegment, ClothoidArc, ClothoidPath, LinearSegment, Point2, Pose, Vec2};
+    pub use path_traits::{
+        Curved, FrenetFrame, Heading, ParametricPath, Path, PathError, Project, SegmentedPath,
+        Tangent,
+    };
+}
 
 #[cfg(feature = "collision")]
 #[cfg_attr(docsrs, doc(cfg(feature = "collision")))]
@@ -118,6 +138,30 @@ pub struct Point2 {
     pub x: f64,
     /// The y-coordinate.
     pub y: f64,
+}
+
+impl Point2 {
+    /// Returns `[x, y]` narrowed to `f32`, e.g. for `glam::Vec2::from`.
+    #[must_use]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "narrowing to f32 is the purpose"
+    )]
+    pub fn to_f32_array(self) -> [f32; 2] {
+        [self.x as f32, self.y as f32]
+    }
+}
+
+impl From<[f64; 2]> for Point2 {
+    fn from([x, y]: [f64; 2]) -> Self {
+        Self { x, y }
+    }
+}
+
+impl From<Point2> for [f64; 2] {
+    fn from(p: Point2) -> Self {
+        [p.x, p.y]
+    }
 }
 
 /// A Clothoid (Euler spiral) curve.
@@ -182,13 +226,12 @@ impl Clothoid {
     #[cfg_attr(docsrs, doc(cfg(feature = "path-traits")))]
     #[must_use]
     pub fn into_arc(self, length: f64) -> ClothoidArc {
-        ClothoidArc {
-            start: crate::optimizer::Pose::new(0.0, 0.0, 0.0),
-            ks: 0.0,
-            ke: length / (self.a * self.a),
+        ClothoidArc::new(
+            Pose::new(0.0, 0.0, 0.0),
+            0.0,
+            length / (self.a * self.a),
             length,
-            n_steps: 256,
-        }
+        )
     }
 }
 

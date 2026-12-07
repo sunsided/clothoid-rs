@@ -13,17 +13,9 @@
 //! ## Example
 //!
 //! ```
-//! use clothoid::ClothoidArc;
-//! use clothoid::optimizer::Pose;
-//! use path_traits::Path;
+//! use clothoid::prelude::*;
 //!
-//! let arc = ClothoidArc {
-//!     start: Pose::new(0.0, 0.0, 0.0),
-//!     ks: 0.0,
-//!     ke: 1.0,
-//!     length: 5.0,
-//!     n_steps: 256,
-//! };
+//! let arc = ClothoidArc::new(Pose::new(0.0, 0.0, 0.0), 0.0, 1.0, 5.0);
 //!
 //! let pt = arc.sample_at(2.5).unwrap();
 //! println!("point at s=2.5: ({}, {})", pt.x, pt.y);

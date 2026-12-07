@@ -27,11 +27,195 @@ pub struct ClothoidArc {
     pub ke: f64,
     /// Total arc-length.
     pub length: f64,
-    /// Number of RK4 steps for sampling. Default: 256.
+    /// Accuracy knob: number of RK4 steps over the full `length`.
+    ///
+    /// A sample at `s` integrates with `ceil(n_steps · s / length)` steps,
+    /// and [`Project`] scans `n_steps + 1` points before refining. The
+    /// position error at the end of the arc falls with the fourth power of
+    /// the step count; see [`DEFAULT_N_STEPS`](Self::DEFAULT_N_STEPS) for
+    /// numbers. Default: [`DEFAULT_N_STEPS`](Self::DEFAULT_N_STEPS).
     pub n_steps: usize,
 }
 
 impl ClothoidArc {
+    /// Default for [`n_steps`](Self::n_steps), used by [`new`](Self::new).
+    ///
+    /// The end-point error of RK4 depends on how far the arc turns, not on
+    /// its length. For an arc turning by `Δθ = (ks + ke) · length / 2` with
+    /// curvature ramping from `0`, the error relative to `length` is about:
+    ///
+    /// | `n_steps` | turn `π/2` | turn `π` | turn `2π` |
+    /// |----------:|-----------:|---------:|----------:|
+    /// | 16        | 7e-7       | 6e-7     | 1e-5      |
+    /// | 64        | 3e-9       | 2e-9     | 5e-8      |
+    /// | 256       | 1e-11      | 9e-12    | 2e-10     |
+    ///
+    /// With 256 steps a 100 m arc turning up to `2π` ends within 0.1 µm of
+    /// the exact curve.
+    pub const DEFAULT_N_STEPS: usize = 256;
+
+    /// Creates an arc from `start` with curvature ramping linearly from `ks`
+    /// to `ke` over `length`, using [`DEFAULT_N_STEPS`](Self::DEFAULT_N_STEPS).
+    ///
+    /// ```
+    /// use clothoid::{ClothoidArc, Pose};
+    ///
+    /// let arc = ClothoidArc::new(Pose::new(0.0, 0.0, 0.0), 0.0, 0.1, 20.0).with_n_steps(64);
+    /// assert_eq!(arc.n_steps, 64);
+    /// ```
+    #[must_use]
+    pub fn new(start: Pose, ks: f64, ke: f64, length: f64) -> Self {
+        Self {
+            start,
+            ks,
+            ke,
+            length,
+            n_steps: Self::DEFAULT_N_STEPS,
+        }
+    }
+
+    /// Returns this arc with [`n_steps`](Self::n_steps) set to `n_steps`.
+    #[must_use]
+    pub fn with_n_steps(self, n_steps: usize) -> Self {
+        Self { n_steps, ..self }
+    }
+
+    /// Returns the end pose: position and heading at `s = length`.
+    #[must_use]
+    pub fn end_pose(&self) -> Pose {
+        let (x, y, angle) = self.integrate_to(self.length);
+        Pose::new(x, y, angle)
+    }
+
+    /// Returns `n + 1` evenly spaced points from start to end, both included.
+    ///
+    /// `n` counts intervals, matching `(0..=n).map(|k| length * k / n)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PathError::Degenerate`] if the arc has a non-positive
+    /// length, or if `n` is `0`.
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "interval counts beyond 2^53 are not sampled"
+    )]
+    pub fn points(
+        &self,
+        n: usize,
+    ) -> Result<impl Iterator<Item = crate::Point2> + '_, PathError<f64>> {
+        if self.length <= 0.0 {
+            return Err(PathError::degenerate("zero-length clothoid arc"));
+        }
+        if n == 0 {
+            return Err(PathError::degenerate("need at least one interval"));
+        }
+        // `k / n` is exactly 1 at the end, so the last point is `end_pose`.
+        // shortcut: each point integrates from the start, O(n · n_steps);
+        // step incrementally if dense sampling of long arcs gets hot.
+        Ok((0..=n).map(move |k| {
+            let (x, y, _) = self.integrate_to(self.length * (k as f64 / n as f64));
+            crate::Point2 { x, y }
+        }))
+    }
+
+    /// Returns evenly spaced points from start to end, both included, at
+    /// most `spacing` apart.
+    ///
+    /// Uses `ceil(length / spacing)` intervals, so the actual spacing is
+    /// `length / ceil(length / spacing)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PathError::Degenerate`] if the arc has a non-positive
+    /// length, or if `spacing` is not a positive finite number.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "n is positive; `as` saturates, so a tiny spacing gives a huge count, never a wrap"
+    )]
+    pub fn samples(
+        &self,
+        spacing: f64,
+    ) -> Result<impl Iterator<Item = crate::Point2> + '_, PathError<f64>> {
+        if !(spacing.is_finite() && spacing > 0.0) {
+            return Err(PathError::degenerate("spacing must be positive and finite"));
+        }
+        let n = (self.length / spacing).ceil();
+        self.points(n as usize)
+    }
+
+    /// Length of each spiral in a symmetric transition that turns by `turn`
+    /// with tangent length `tangent_length`.
+    ///
+    /// A symmetric transition replaces a polygon corner by two spirals: an
+    /// entry spiral with curvature ramping from `0` to `κ`, and an exit
+    /// spiral ramping back to `0`. The tangent length is the distance from
+    /// the corner to where the curve leaves each straight. Each spiral turns
+    /// by `turn / 2`, so `κ = turn / length`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PathError::Degenerate`] unless `|turn| < π`,
+    /// `tangent_length > 0`, and both are finite.
+    pub fn symmetric_spiral_length(turn: f64, tangent_length: f64) -> Result<f64, PathError<f64>> {
+        if !(turn.is_finite() && turn.abs() < std::f64::consts::PI) {
+            return Err(PathError::degenerate("turn must be finite with |turn| < π"));
+        }
+        if !(tangent_length.is_finite() && tangent_length > 0.0) {
+            return Err(PathError::degenerate(
+                "tangent_length must be positive and finite",
+            ));
+        }
+        // The spiral's shape depends only on its turn: scale a unit-length one.
+        let unit = Self::new(Pose::new(0.0, 0.0, 0.0), 0.0, turn, 1.0).end_pose();
+        // The corner lies where the symmetry axis through the spiral's end,
+        // normal to its end heading `turn / 2`, meets the incoming straight.
+        let tangent_per_length = unit.x + unit.y * (turn / 2.0).tan();
+        Ok(tangent_length / tangent_per_length)
+    }
+
+    /// Builds the entry and exit spirals of a symmetric transition at a
+    /// polygon corner.
+    ///
+    /// The incoming straight reaches `vertex` with heading `heading_in`; the
+    /// outgoing one leaves with heading `heading_in + turn` (positive turns
+    /// left). The entry spiral starts `tangent_length` before `vertex` on
+    /// the incoming straight, and the exit spiral ends `tangent_length`
+    /// after it on the outgoing one, with zero curvature at both ends.
+    ///
+    /// ```
+    /// use clothoid::prelude::*;
+    ///
+    /// let turn = std::f64::consts::FRAC_PI_2;
+    /// let (entry, exit) =
+    ///     ClothoidArc::symmetric_pair(Point2 { x: 10.0, y: 0.0 }, 0.0, turn, 4.0).unwrap();
+    /// let end = exit.end_pose();
+    /// assert!((end.x - 10.0).abs() < 1e-9 && (end.y - 4.0).abs() < 1e-9);
+    /// assert!((end.angle - turn).abs() < 1e-12);
+    /// let road: Vec<Point2> = entry.samples(0.5).unwrap().chain(exit.samples(0.5).unwrap().skip(1)).collect();
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// As [`symmetric_spiral_length`](Self::symmetric_spiral_length).
+    pub fn symmetric_pair(
+        vertex: crate::Point2,
+        heading_in: f64,
+        turn: f64,
+        tangent_length: f64,
+    ) -> Result<(Self, Self), PathError<f64>> {
+        let length = Self::symmetric_spiral_length(turn, tangent_length)?;
+        let kappa = turn / length;
+        let start = Pose::new(
+            vertex.x - tangent_length * heading_in.cos(),
+            vertex.y - tangent_length * heading_in.sin(),
+            heading_in,
+        );
+        let entry = Self::new(start, 0.0, kappa, length);
+        let exit = Self::new(entry.end_pose(), kappa, 0.0, length);
+        Ok((entry, exit))
+    }
+
     /// Returns the heading angle `θ(s)` at arc-length `s` (closed-form).
     #[inline]
     #[must_use]
@@ -386,6 +570,121 @@ mod tests {
             let k_impl = arc.curvature_at(s_val).unwrap();
             let k_direct = arc.curvature_at_s(s_val);
             assert!((k_impl - k_direct).abs() < 1e-10);
+        }
+    }
+
+    /// Pins the error table in the docs of `DEFAULT_N_STEPS`.
+    #[test]
+    fn clothoid_arc_error_table() {
+        let cases = [
+            (std::f64::consts::FRAC_PI_2, [7e-7, 3e-9, 1e-11]),
+            (std::f64::consts::PI, [6e-7, 2e-9, 9e-12]),
+            (std::f64::consts::TAU, [1e-5, 5e-8, 2e-10]),
+        ];
+        for (turn, errors) in cases {
+            let arc = ClothoidArc::new(Pose::new(0.0, 0.0, 0.0), 0.0, 2.0 * turn, 1.0);
+            let exact = arc.with_n_steps(1 << 16).end_pose();
+            for (n, expected) in [16, 64, 256].into_iter().zip(errors) {
+                let end = arc.with_n_steps(n).end_pose();
+                let error = (end.x - exact.x).hypot(end.y - exact.y);
+                assert!(
+                    error < 1.5 * expected && error > expected / 3.0,
+                    "turn {turn}, n_steps {n}: error {error:e}, documented {expected:e}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn clothoid_arc_new_uses_default_steps() {
+        let arc = ClothoidArc::new(Pose::new(1.0, 2.0, 0.3), 0.1, 0.2, 7.0);
+        assert_eq!(arc.n_steps, ClothoidArc::DEFAULT_N_STEPS);
+        assert_eq!(arc.with_n_steps(8).n_steps, 8);
+    }
+
+    #[test]
+    fn clothoid_arc_points_are_even_and_include_ends() {
+        let arc = make_arc();
+        let points: Vec<_> = arc.points(10).unwrap().collect();
+        assert_eq!(points.len(), 11);
+        for (k, p) in points.iter().enumerate() {
+            let expected = arc.sample_at(arc.length * k as f64 / 10.0).unwrap();
+            assert_eq!(*p, expected);
+        }
+        assert!(arc.points(0).is_err());
+
+        // `0.1 * 3.0 / 3.0` overshoots 0.1; the last point must not.
+        let short = ClothoidArc { length: 0.1, ..arc };
+        let last = short.points(3).unwrap().last().unwrap();
+        let end = short.end_pose();
+        assert_eq!((last.x, last.y), (end.x, end.y));
+        assert!(ClothoidArc { length: 0.0, ..arc }.points(4).is_err());
+    }
+
+    #[test]
+    fn clothoid_arc_samples_spacing() {
+        let arc = make_arc();
+        assert_eq!(arc.samples(0.5).unwrap().count(), 11);
+        assert_eq!(arc.samples(0.49).unwrap().count(), 12);
+        assert_eq!(arc.samples(10.0).unwrap().count(), 2);
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(arc.samples(bad).is_err(), "spacing {bad}");
+        }
+    }
+
+    #[test]
+    fn clothoid_arc_symmetric_pair_closes_corner() {
+        let vertex = crate::Point2 { x: 3.0, y: -2.0 };
+        let heading_in = 0.7;
+        let tangent_length = 12.0;
+        for turn in [1.2, -1.2, 0.05, -3.0, 0.0] {
+            let (entry, exit) =
+                ClothoidArc::symmetric_pair(vertex, heading_in, turn, tangent_length).unwrap();
+            let start = entry.start;
+            assert!((start.x - (vertex.x - tangent_length * heading_in.cos())).abs() < 1e-12);
+            assert!((start.y - (vertex.y - tangent_length * heading_in.sin())).abs() < 1e-12);
+            assert_eq!(entry.ks, 0.0);
+            assert_eq!(exit.ke, 0.0);
+            assert_eq!(entry.ke, exit.ks);
+            assert_eq!(entry.length, exit.length);
+
+            let heading_out = heading_in + turn;
+            let end = exit.end_pose();
+            let ex = vertex.x + tangent_length * heading_out.cos();
+            let ey = vertex.y + tangent_length * heading_out.sin();
+            assert!(
+                (end.x - ex).abs() < 1e-8 && (end.y - ey).abs() < 1e-8,
+                "turn {turn}: end ({}, {}), expected ({ex}, {ey})",
+                end.x,
+                end.y
+            );
+            assert!((end.angle - heading_out).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn clothoid_arc_symmetric_spiral_length_limits() {
+        // No turn: two straights, each as long as the tangent.
+        let l = ClothoidArc::symmetric_spiral_length(0.0, 5.0).unwrap();
+        assert!((l - 5.0).abs() < 1e-12);
+        // Mirrored turns need the same length.
+        let left = ClothoidArc::symmetric_spiral_length(1.0, 5.0).unwrap();
+        let right = ClothoidArc::symmetric_spiral_length(-1.0, 5.0).unwrap();
+        assert!((left - right).abs() < 1e-12);
+
+        let pi = std::f64::consts::PI;
+        for (turn, tangent) in [
+            (pi, 1.0),
+            (-pi, 1.0),
+            (f64::NAN, 1.0),
+            (1.0, 0.0),
+            (1.0, -1.0),
+            (1.0, f64::INFINITY),
+        ] {
+            assert!(
+                ClothoidArc::symmetric_spiral_length(turn, tangent).is_err(),
+                "turn {turn}, tangent {tangent}"
+            );
         }
     }
 }
