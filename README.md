@@ -29,11 +29,30 @@ let spiral = Clothoid::new(1.0);
 let angle = spiral.direction_angle(0.5); // θ(s) = s² / (2a²)
 ```
 
+### Arcs and corner transitions
+
+```rust
+use clothoid::prelude::*;
+
+// Curvature ramps from 0 to 0.1 over 20 m.
+let arc = ClothoidArc::new(Pose::new(0.0, 0.0, 0.0), 0.0, 0.1, 20.0);
+let mid = arc.sample_at(10.0).unwrap();
+let points: Vec<Point2> = arc.samples(0.5).unwrap().collect(); // at most 0.5 m apart
+
+// Round a 90° left corner at (50, 0) with spirals starting 15 m before it.
+let (entry, exit) = ClothoidArc::symmetric_pair(
+    Point2 { x: 50.0, y: 0.0 }, 0.0, std::f64::consts::FRAC_PI_2, 15.0,
+).unwrap();
+```
+
+`ClothoidArc::n_steps` sets the RK4 step count (default 256); its docs list the error per step count.
+`Point2::to_f32_array` converts for `f32` maths libraries, e.g. `glam::Vec2::from(p.to_f32_array())`.
+
 ### Path fitting
 
 ```rust
 use clothoid::fit::{FitState, FitConfig};
-use clothoid::optimizer::Pose;
+use clothoid::Pose;
 
 let mut fitter = FitState::new(); // Nelder-Mead
 // or: FitState::cma_es() for CMA-ES
