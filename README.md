@@ -17,6 +17,9 @@ A Rust library for computing and fitting **Clothoids** (also known as **Euler sp
 - **Two optimizers** — Nelder-Mead (fast, default) and CMA-ES (robust on difficult landscapes)
 - **Configurable objective** — 12 tunable penalty weights for curvature, symmetry, segment length, G² continuity, etc.
 - **path-traits integration** — fitted paths as `path_traits::Path` (sample, heading, curvature, projection)
+- **Corner transitions** — round a polygon corner with a symmetric entry and exit spiral, as on roads and railways
+- **Even sampling** — points along an arc by count or by maximum spacing
+- **Collision checks** — swept-footprint checks against convex obstacles, also with an uncertain start pose (`collision` feature)
 - **Incremental fitting** — auto-escalates segment count and restarts with randomized initial conditions
 - **Interactive demo** — drag start/end poses, tweak weights in real time, watch the optimizer converge
 
@@ -170,6 +173,9 @@ Each weight cycles through a ladder: `0.0 → 0.01 → 0.05 → 0.1 → 0.25 →
 
 - **`Clothoid`** — single spiral curve parameterised by scaling factor `a`
 - **`Pose`** — 2D pose `(x, y, angle)`
+- **`Point2`** — 2D point; converts to `[f64; 2]` and, via `to_f32_array`, to `[f32; 2]`
+- **`ClothoidArc`** — arc with curvature ramping linearly from `ks` to `ke`; `new`, `points`, `samples`, `symmetric_pair`
+- **`prelude`** — the path types plus the `path_traits` traits, so `use clothoid::prelude::*` is enough to sample
 - **`FitState`** — stateful incremental fitter; call `step()` each iteration
 - **`FitConfig`** — configuration (max segments, tolerances, objective; the curvature bound is `objective.max_kappa`)
 - **`PlanObjective`** — weighted penalty function; `recommended()` for tuned defaults, `default()` for endpoint, length and negative-length terms only
@@ -184,7 +190,7 @@ Each weight cycles through a ladder: `0.0 → 0.01 → 0.05 → 0.1 → 0.25 →
 
 ### Collision checks
 
-With the `collision` feature, every path type implements `SweptVolume`. It encloses the area a disk-shaped vehicle sweeps along the path in zonotopes, and checks them against obstacle polytopes:
+With the `collision` feature, every path type implements `SweptVolume`. It encloses the area a disk-shaped vehicle sweeps along the path in zonotopes, and checks them against obstacle polytopes. `clothoid::collision` re-exports `polyzonotope` and its `nalgebra`, so obstacles built through them always match the versions clothoid uses:
 
 ```rust,ignore
 use clothoid::collision::{Intersection, Polytope, SweptVolume};
