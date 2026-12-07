@@ -34,6 +34,22 @@ impl Vec2 {
     }
 }
 
+#[cfg(feature = "mint")]
+#[cfg_attr(docsrs, doc(cfg(feature = "mint")))]
+impl From<mint::Vector2<f64>> for Vec2 {
+    fn from(v: mint::Vector2<f64>) -> Self {
+        Self { x: v.x, y: v.y }
+    }
+}
+
+#[cfg(feature = "mint")]
+#[cfg_attr(docsrs, doc(cfg(feature = "mint")))]
+impl From<Vec2> for mint::Vector2<f64> {
+    fn from(v: Vec2) -> Self {
+        Self { x: v.x, y: v.y }
+    }
+}
+
 impl Add for Vec2 {
     type Output = Self;
 

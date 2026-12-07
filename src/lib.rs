@@ -82,6 +82,9 @@
 //!
 //! - `path-traits` (default) — enables `path_traits` integration with
 //!   [`ClothoidArc`], [`LinearSegment`], [`ClothoidPath`], and [`Vec2`].
+//! - `mint` — `From` conversions between [`Point2`] / `Vec2` and
+//!   `mint::Point2<f64>` / `mint::Vector2<f64>`, for interop with glam
+//!   (`DVec2`), nalgebra, cgmath and other maths crates.
 //! - `collision` — swept-footprint collision checks against convex obstacles
 //!   using zonotopes from the `polyzonotope` crate, also with an uncertain
 //!   start pose. Needs Rust 1.89.
@@ -161,6 +164,22 @@ impl From<[f64; 2]> for Point2 {
 impl From<Point2> for [f64; 2] {
     fn from(p: Point2) -> Self {
         [p.x, p.y]
+    }
+}
+
+#[cfg(feature = "mint")]
+#[cfg_attr(docsrs, doc(cfg(feature = "mint")))]
+impl From<mint::Point2<f64>> for Point2 {
+    fn from(p: mint::Point2<f64>) -> Self {
+        Self { x: p.x, y: p.y }
+    }
+}
+
+#[cfg(feature = "mint")]
+#[cfg_attr(docsrs, doc(cfg(feature = "mint")))]
+impl From<Point2> for mint::Point2<f64> {
+    fn from(p: Point2) -> Self {
+        Self { x: p.x, y: p.y }
     }
 }
 
@@ -246,5 +265,18 @@ mod tests {
         let clothoid = Clothoid::new(1.);
         let alpha = clothoid.direction_angle(0.);
         assert_eq!(alpha, 0.);
+    }
+
+    /// `Point2` and `Vec2` survive a round trip through `mint` unchanged.
+    #[cfg(all(feature = "mint", feature = "path-traits"))]
+    #[test]
+    fn mint_round_trip() {
+        let p = Point2 { x: 1.5, y: -2.25 };
+        let m: mint::Point2<f64> = p.into();
+        assert_eq!(Point2::from(m), p);
+
+        let v = Vec2::new(0.5, 3.0);
+        let m: mint::Vector2<f64> = v.into();
+        assert_eq!(Vec2::from(m), v);
     }
 }

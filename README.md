@@ -45,7 +45,7 @@ let (entry, exit) = ClothoidArc::symmetric_pair(
 ).unwrap();
 ```
 
-`ClothoidArc::n_steps` sets the RK4 step count (default 256); its docs list the error per step count.
+`ClothoidArc::n_steps` sets the RK4 step count (default 256); its docs list the error per step count. `points` and `samples` step from one point to the next, so dense sampling stays cheap.
 `Point2::to_f32_array` converts for `f32` maths libraries, e.g. `glam::Vec2::from(p.to_f32_array())`.
 
 ### Path fitting
@@ -179,6 +179,7 @@ Each weight cycles through a ladder: `0.0 → 0.01 → 0.05 → 0.1 → 0.25 →
 | Feature | Description |
 |---|---|
 | `path-traits` (default) | `ClothoidArc`, `LinearSegment`, `ClothoidPath` and `Vec2` implementing the [`path_traits`](https://crates.io/crates/path-traits) hierarchy. |
+| `mint` | `From` conversions between `Point2`/`Vec2` and [`mint`](https://crates.io/crates/mint) `f64` types, for glam (`DVec2`), nalgebra, cgmath and others. |
 | `collision` | Swept-footprint collision checks against convex obstacles, using zonotopes from [`polyzonotope`](https://crates.io/crates/polyzonotope). Needs Rust 1.89. |
 
 ### Collision checks

@@ -22,12 +22,17 @@ path-traits = ["dep:path-traits"]
 ## Needs Rust 1.89 (MSRV of `polyzonotope`); the rest of the crate builds on 1.85.
 collision = ["path-traits", "dep:polyzonotope", "dep:nalgebra"]
 
+## `From` conversions between `Point2`/`Vec2` and `mint::Point2<f64>`/
+## `mint::Vector2<f64>`, for glam (`DVec2`), nalgebra, cgmath and others.
+mint = ["dep:mint"]
+
 [[example]]
 name = "interactive_demo"
 
 [dependencies]
 path-traits = { version = "0.1.0", optional = true }
 polyzonotope = { version = "0.4.2", optional = true }
+mint = { version = "0.5.9", optional = true }
 nalgebra = { version = "0.35", optional = true, default-features = false, features = ["std"] }
 
 [package.metadata.docs.rs]
