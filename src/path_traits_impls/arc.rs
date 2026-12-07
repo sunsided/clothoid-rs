@@ -127,10 +127,12 @@ impl ClothoidArc {
     /// # Errors
     ///
     /// Returns [`PathError::Degenerate`] if the arc has a non-positive
-    /// length, or if `spacing` is not a positive finite number.
+    /// length, if `spacing` is not a positive finite number, or if
+    /// `length / spacing` exceeds [`MAX_INTERVALS`](Self::MAX_INTERVALS).
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
+        clippy::cast_precision_loss,
         reason = "n is positive; `as` saturates, so a tiny spacing gives a huge count, never a wrap"
     )]
     pub fn samples(
@@ -141,8 +143,20 @@ impl ClothoidArc {
             return Err(PathError::degenerate("spacing must be positive and finite"));
         }
         let n = (self.length / spacing).ceil();
+        if n > Self::MAX_INTERVALS as f64 {
+            return Err(PathError::degenerate(
+                "spacing too small for the arc length",
+            ));
+        }
+
         self.points(n as usize)
     }
+
+    /// Most intervals [`samples`](Self::samples) will produce.
+    ///
+    /// A tiny `spacing` would otherwise saturate the interval count to
+    /// `usize::MAX` and yield an iterator that never finishes.
+    pub const MAX_INTERVALS: usize = u32::MAX as usize;
 
     /// Length of each spiral in a symmetric transition that turns by `turn`
     /// with tangent length `tangent_length`.
@@ -197,13 +211,21 @@ impl ClothoidArc {
     ///
     /// # Errors
     ///
-    /// As [`symmetric_spiral_length`](Self::symmetric_spiral_length).
+    /// As [`symmetric_spiral_length`](Self::symmetric_spiral_length), and
+    /// also [`PathError::Degenerate`] if `vertex` or `heading_in` is not
+    /// finite.
     pub fn symmetric_pair(
         vertex: crate::Point2,
         heading_in: f64,
         turn: f64,
         tangent_length: f64,
     ) -> Result<(Self, Self), PathError<f64>> {
+        if !(vertex.x.is_finite() && vertex.y.is_finite() && heading_in.is_finite()) {
+            return Err(PathError::degenerate(
+                "vertex and heading_in must be finite",
+            ));
+        }
+
         let length = Self::symmetric_spiral_length(turn, tangent_length)?;
         let kappa = turn / length;
         let start = Pose::new(
@@ -627,7 +649,7 @@ mod tests {
         assert_eq!(arc.samples(0.5).unwrap().count(), 11);
         assert_eq!(arc.samples(0.49).unwrap().count(), 12);
         assert_eq!(arc.samples(10.0).unwrap().count(), 2);
-        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY, 1e-300] {
             assert!(arc.samples(bad).is_err(), "spacing {bad}");
         }
     }
@@ -659,6 +681,30 @@ mod tests {
                 end.y
             );
             assert!((end.angle - heading_out).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn clothoid_arc_symmetric_pair_rejects_non_finite_corner() {
+        let ok = crate::Point2 { x: 0.0, y: 0.0 };
+        let bad = crate::Point2 {
+            x: f64::NAN,
+            y: 0.0,
+        };
+        assert!(ClothoidArc::symmetric_pair(bad, 0.0, 1.0, 5.0).is_err());
+        for heading in [f64::NAN, f64::INFINITY] {
+            assert!(ClothoidArc::symmetric_pair(ok, heading, 1.0, 5.0).is_err());
+        }
+    }
+
+    /// Near `|turn| = π` the spiral gets short but its length stays positive:
+    /// `x₁ > 0` and `y₁ · tan(turn / 2) ≥ 0` for either sign of `turn`.
+    #[test]
+    fn clothoid_arc_symmetric_spiral_length_positive_near_pi() {
+        let pi = std::f64::consts::PI;
+        for turn in [pi - 1e-3, pi - 1e-9, -(pi - 1e-9)] {
+            let l = ClothoidArc::symmetric_spiral_length(turn, 5.0).unwrap();
+            assert!(l > 0.0 && l.is_finite(), "turn {turn}: length {l}");
         }
     }
 
